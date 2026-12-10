@@ -703,6 +703,7 @@ class ColdExpertBlobStore:
         self.hits = 0
         self.misses = 0
         self.bytes_read = 0
+        self.read_observer = None
 
         try:
             for li, m in enumerate(layer_metas):
@@ -726,7 +727,13 @@ class ColdExpertBlobStore:
     def get_expert_raw(self, layer_idx: int, expert_id: int) -> dict[str, Any]:
         """Return parsed numpy dict `{gu_fmt, dn_fmt, gu: {...}, dn: {...}}` for a cold expert (LRU cached)."""
         with self._lock:
-            return self._get(layer_idx, expert_id)
+            observer = self.read_observer
+            if observer is None:
+                return self._get(layer_idx, expert_id)
+            before = self.bytes_read
+            result = self._get(layer_idx, expert_id)
+            observer(layer_idx, expert_id, self.bytes_read - before)
+            return result
 
     def _get(self, layer_idx: int, expert_id: int) -> dict[str, Any]:
         key = (layer_idx, expert_id)

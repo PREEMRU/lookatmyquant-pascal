@@ -158,7 +158,16 @@ def _mlx_benchmark_result(args):
 
 
 def benchmark_result(args):
+    diagnostics = getattr(args, "qwen4_diagnostics", False)
+    trace_steps = getattr(args, "qwen4_trace_steps", 0)
+    nvtx = getattr(args, "qwen4_nvtx", False)
+    if trace_steps < 0:
+        raise ValueError("--qwen4-trace-steps must be nonnegative")
+    if (trace_steps or nvtx) and not diagnostics:
+        raise ValueError("--qwen4-trace-steps and --qwen4-nvtx require --qwen4-diagnostics")
     if args.device == "mlx":
+        if diagnostics:
+            raise ValueError("--qwen4-diagnostics requires the Qwen4 CUDA runtime")
         return _mlx_benchmark_result(args)
     from . import eos_ids, load_drafter, open_model, stream_tokens
 
@@ -176,17 +185,29 @@ def benchmark_result(args):
     open_kw.update(qwen4_load_kwargs(args))
     with open_model(args.model, **open_kw) as (model, tokenizer):
         load_seconds = time.perf_counter() - started
+        if diagnostics and model.engine != "qwen4":
+            raise ValueError("--qwen4-diagnostics requires the Qwen4 CUDA runtime")
         inputs = _benchmark_prompt_ids(args, tokenizer)
         context = len(inputs) + args.max_tokens - 1
         if model.engine == "native":
             model.warn_native_kv_pressure(context)
         drafter = load_drafter(model, args.drafter, context=context) if args.drafter else None
         stats = {}
-        output = list(stream_tokens(model, inputs, max_tokens=args.max_tokens, eos_ids=eos_ids(model, tokenizer),
-                                    drafter=drafter, draft_block_size=2 if args.draft_block_size is None else args.draft_block_size,
-                                    temperature=args.temperature,
-                                    seed=args.seed, stats_out=stats, prefill_chunk=getattr(args, "prefill_chunk", None)))
-        return {**stats, "prompt_tokens": inputs, "generated_tokens": output, "load_seconds": load_seconds,
+        tokens = stream_tokens(
+            model, inputs, max_tokens=args.max_tokens, eos_ids=eos_ids(model, tokenizer),
+            drafter=drafter, draft_block_size=2 if args.draft_block_size is None else args.draft_block_size,
+            temperature=args.temperature, seed=args.seed, stats_out=stats,
+            prefill_chunk=getattr(args, "prefill_chunk", None),
+        )
+        extra = {}
+        if diagnostics:
+            from .qwen4.diagnostics import measure_tokens
+
+            output, measured = measure_tokens(model.target, tokens, trace_steps=trace_steps, nvtx=nvtx)
+            extra["qwen4_diagnostics"] = measured
+        else:
+            output = list(tokens)
+        return {**stats, **extra, "prompt_tokens": inputs, "generated_tokens": output, "load_seconds": load_seconds,
                 "text": tokenizer.decode(output, skip_special_tokens=True)}
 
 
@@ -247,6 +268,11 @@ def add_benchmark_command(sub):
     bench.add_argument("--prefill-chunk", type=int, default=None, help="prompt tokens per chunk (Turbo4 defaults to 256, Qwen4 to 512)")
     add_qwen4_args(bench)
     bench.add_argument("--draft-block-size", type=int, help="draft block size (CUDA DSpark defaults to 2, MLX Qwen4 to 3)")
+    bench.add_argument("--qwen4-diagnostics", action="store_true",
+                       help="include Qwen4 phase, expert, memory and device metrics in benchmark JSON")
+    bench.add_argument("--qwen4-trace-steps", type=int, default=0,
+                       help="trace cold expert requests for the first N emission steps (step 0 is prefill)")
+    bench.add_argument("--qwen4-nvtx", action="store_true", help="annotate Qwen4 benchmark phases with CUDA NVTX")
     bench.add_argument("--check-telemetry", action="store_true")
     bench.add_argument("--json", type=Path)
     bench.set_defaults(func=benchmark)

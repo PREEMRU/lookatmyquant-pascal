@@ -45,6 +45,10 @@ python -m runtime_cuda benchmark 8.9GB --engine triton --tokens 4 12 88 --max-to
 
 Benchmark JSON includes raw token IDs, load time, time to first token, and decode throughput. With `--check-telemetry`, invalid NVIDIA telemetry withholds the throughput score and exits with status 2. A fresh Triton request can compile or capture a graph before it emits the first token.
 
+On the Qwen4 CUDA runtime, add `--qwen4-diagnostics` to include process and CUDA memory, device tuning, emission intervals, and per-layer cold expert requests, misses, and logical bytes read. Process I/O comes from Linux `/proc/self/io` and is separate from logical expert reads. Prefill ends at the first emitted token. Subsequent intervals describe token emission, which can occur in groups with a drafter.
+
+Add `--qwen4-trace-steps N` to include cold expert requests for the first N emission steps, including prefill at step zero. The trace stops at 16,384 records and reports any dropped records. Phase counters still include the entire request. Add `--qwen4-nvtx` when profiling CUDA. Collect reference timings without instrumentation.
+
 Run `python -m pytest runtime_cuda` for synthetic GPU kernels, two-tier `K2V1` cache checks (`runtime_cuda/test_k2v1.py`), CPU-reference comparisons, downloads, and server framing. Released-pack oracle tests are optional and require the relevant weights and reference files.
 
 ## Qwen4-35B-A3B long context
