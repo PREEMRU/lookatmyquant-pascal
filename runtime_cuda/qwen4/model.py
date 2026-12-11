@@ -1974,6 +1974,13 @@ class Qwen4CUDAModel:
                 del lt
             if (self.cold_store is not None and os.environ.get("LAMQ_QWEN4_COLD_STAGING") == "1"
                     and any(layer.mlp._split_single_token for layer in self.layers)):
+                self.cold_store.raw_records = os.environ.get("LAMQ_QWEN4_RAW_EXPERT_CACHE") == "1"
+                cache_mb = os.environ.get("LAMQ_QWEN4_COLD_CACHE_MB")
+                if cache_mb is not None:
+                    budget_mb = int(cache_mb)
+                    if budget_mb < 0:
+                        raise ValueError("LAMQ_QWEN4_COLD_CACHE_MB must be non-negative")
+                    self.cold_store.max_cache_bytes = budget_mb * 1024 * 1024
                 staging = ColdExpertStaging(self.cold_store, self.device)
                 opened.callback(staging.close)
                 for layer in self.layers:

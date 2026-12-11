@@ -1227,6 +1227,48 @@ class PeriodicSplitRouterTest(unittest.TestCase):
         store.close()
         self.assertEqual(store.cur_bytes, 0)
 
+    def test_raw_cold_records_stage_without_parsing_and_survive_eviction(self):
+        from runtime_cuda.qwen4.codec import ColdExpertBlobStore
+
+        meta = json.loads((self.split / "layer_00_meta.json").read_text())
+        index = meta["experts"]["cold_index"]
+        keys = sorted(index, key=lambda e: index[e]["offset"])
+        entries = [index[e] for e in (keys[0], keys[-1])]
+        path = self.split / meta["experts"]["cold_file"]
+        with path.open("rb") as fd:
+            expected = []
+            for entry in entries:
+                fd.seek(entry["offset"])
+                expected.append(fd.read(entry["nbytes"]))
+        store = ColdExpertBlobStore(self.split, [meta], max_cache_bytes=max(map(len, expected)),
+                                    raw_records=True)
+        self.addCleanup(store.close)
+        observe = Mock()
+        store.read_observer = observe
+        first, last = int(keys[0]), int(keys[-1])
+        first_bytes, last_bytes = expected
+        spans = {first: bytearray(len(first_bytes)), last: bytearray(len(last_bytes))}
+        with patch.object(store, "_parse", side_effect=AssertionError("staging parsed the weights")):
+            for expert in (first, first, last, first):
+                store.read_expert_into(0, expert, memoryview(spans[expert]))
+        self.assertEqual([spans[first], spans[last]], expected)
+        self.assertEqual((store.hits, store.misses, store.cur_bytes), (1, 3, len(first_bytes)))
+        self.assertEqual([call.args[2] for call in observe.call_args_list],
+                         [len(first_bytes), 0, len(last_bytes), len(first_bytes)])
+
+        parsed = store.get_expert_raw(0, first)
+        codes = parsed["gu"]["codes"]
+        exact = codes.copy()
+        codes.fill(0)
+        np.testing.assert_array_equal(store.get_expert_raw(0, first)["gu"]["codes"], exact)
+
+        direct = ColdExpertBlobStore(self.split, [meta], max_cache_bytes=0, raw_records=True)
+        self.addCleanup(direct.close)
+        with patch.object(direct, "_parse", side_effect=AssertionError("direct staging parsed the weights")):
+            direct.read_expert_into(0, last, memoryview(spans[last]))
+        self.assertEqual(spans[last], last_bytes)
+        self.assertEqual((direct.hits, direct.misses, direct.cur_bytes), (0, 1, 0))
+
     def test_preadv_exact_retries_and_detects_eof(self):
         from runtime_cuda.qwen4.codec import _preadv_exact
 

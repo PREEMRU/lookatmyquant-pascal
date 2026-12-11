@@ -279,4 +279,22 @@ model=work/models/qwen4-5.3-13.5gb
 "$vpy" -u "$profile_dir/t1b_eval.py" "$model" "$profile_dir/t1b-profile.json" > "$profile_dir/t1b-ab.log" 2>&1
 ```
 
+## Контрольная точка T5a
+
+- `LAMQ_QWEN4_RAW_EXPERT_CACHE=1` включает кеш неизменяемых целых записей в SM 6.1 со staging T3. При попадании запись копируется в pinned span одним вызовом. Для потребителей обычного интерфейса parsed массивы строятся по запросу. С `LAMQ_QWEN4_COLD_CACHE_MB=0` staged-промах читается прямо в pinned span без копии в RAM-кеш приложения. Знаки для RHT читаются из проверенных смещений того же span. Системный page cache продолжает работать.
+- CPU suite: 24 passed, 21 skipped, 61 subtests passed. GPU suite: 62 passed, 16 skipped, 245 subtests passed. Проверены eviction, повторный доступ, изоляция parsed-массивов и единственный observer на чтение. Веса сверены побайтно на 124 реальных записях, 40 слоёв, все четыре пары RTR3/RTR4, последнее смещение каждого файла, по одному промаху и попаданию на запись.
+- Первый запуск сравнил A (parsed 256 МиБ), B (raw 256), C (raw 0), D (raw 512) и E (raw 1024). Порядок основного запроса A/B/B/A/D/E/C/E, дополнительный C/A/B. Все 24 и 20 контрольных ID совпали в stock, BF16 KV, greedy, prefill chunk 16, T2–T4c. Между раундами очищался только CPU LRU модели. Системный файловый кеш был в естественном состоянии.
+
+| Вариант | Основной, т/с | Дополнительный, т/с | Попадания по байтам основного decode | Физические чтения основного decode |
+|---|---:|---:|---:|---:|
+| A · parsed 256 | 1,946 | 1,979 | 1,1% | 1,019 ГиБ |
+| B · raw 256 | 1,977 | 2,003 | 1,1% | 1,053 ГиБ |
+| C · прямой staging, 0 | 2,247 | 2,174 | 0% | 0,539 ГиБ |
+| D · raw 512 | 2,165 | — | 61,5% | 0,736 ГиБ |
+| E · raw 1024 | 2,160 | — | 76,5% | 0,879 ГиБ |
+
+- Подтверждение в другом процессе, порядок C/A/A/C, дало **1,998 → 2,208 т/с (+10,51%)** на основном запросе. TTFT 15,32 → 15,23 с, p95 524 → 483 мс. При этом физические чтения именно в decode практически совпали (0,799 → 0,802 ГиБ). В первом прогоне C/A на втором запросе +9,86%, чтение 0,637 → 0,672 ГиБ (+5,5%). Контрольные токены совпали с хешами T4c. В подтверждении RSS 6,23 → 6,21 ГиБ, reserved VRAM 5,19 ГиБ, VmSwap 0.
+- Выбран прямой staging как opt-in. Raw 256 дал около +1,6% на основном запросе и +1,2% на дополнительном, ниже порога T5a. Raw 512/1024 на коротком основном запросе уступили прямому staging. Для отката убрать `LAMQ_QWEN4_RAW_EXPERT_CACHE` и `LAMQ_QWEN4_COLD_CACHE_MB`. Следующая проверка — T5b.
+- Скрипты в `work/optimization-profile`. Из корня чата выполнить `source work/optimization-profile/env.sh`, включить флаги T2–T4c из предыдущей секции и `LAMQ_QWEN4_RAW_EXPERT_CACHE=1`. Запустить `work/.venv/bin/python -u work/optimization-profile/t5a_layouts.py work/models/qwen4-5.3-13.5gb`, затем существующие CPU/GPU suites. Полная серия — `work/.venv/bin/python -u work/optimization-profile/t5a_eval.py work/models/qwen4-5.3-13.5gb`. Для подтверждения добавить `--order CAAC --holdout-labels ''`. Логи `t5a-ab.log` и `t5a-confirm.log`.
+
 [Полная архитектура](OPTIMIZATION_PLAN.md)

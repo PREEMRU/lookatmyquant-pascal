@@ -213,10 +213,18 @@ class ColdExpertStaging:
 
             staged = {}
             for row in rows:
-                raw = self.store.get_expert_raw(layer, row.expert, into=slot.host[row.start:row.start + row.size])
+                dest = slot.host[row.start:row.start + row.size]
+                if self.store.raw_records:
+                    self.store.read_expert_into(layer, row.expert, dest)
+                    raw = {"gu": {}, "dn": {}}
+                else:
+                    raw = self.store.get_expert_raw(layer, row.expert, into=dest)
                 expert_tensors = {"gu": {}, "dn": {}}
                 for part in row.parts:
                     expert_tensors[part.side][part.name] = part.view(slot.device)
+                    if self.store.raw_records and part.name in ("s_in_bits", "s_out_bits"):
+                        raw[part.side][part.name] = np.frombuffer(slot.host, dtype=np.uint8,
+                                                               count=part.size, offset=part.offset)
                 for part in row.signs:
                     expanded = np.frombuffer(slot.host, dtype=np.float32, count=part.shape[0], offset=part.offset)
                     expanded[:] = unpack_signs_np(raw[part.side][part.name + "_bits"], part.shape[0])

@@ -710,12 +710,16 @@ def _preadv_exact(fd: int, dest: memoryview, offset: int) -> None:
 class ColdExpertBlobStore:
     """Thread-safe 4096B-aligned `pread` + bounded LRU cache for Stage 5 / Stage 6 cold flash experts."""
 
-    def __init__(self, packed_dir: Path, layer_metas: list[dict[str, Any]], max_cache_bytes: int = 256 * 1024 * 1024):
+    def __init__(
+        self, packed_dir: Path, layer_metas: list[dict[str, Any]], max_cache_bytes: int = 256 * 1024 * 1024,
+        *, raw_records: bool = False,
+    ):
         self.dir = Path(packed_dir)
         self.max_cache_bytes = int(max_cache_bytes)
         self._lock = Lock()
         self.cur_bytes = 0
-        self._cache: OrderedDict[tuple[int, int], dict[str, Any]] = OrderedDict()
+        self.raw_records = raw_records
+        self._cache: OrderedDict[tuple[int, int], dict[str, Any] | bytes] = OrderedDict()
         self._fds: dict[int, int] = {}
         self._file_sizes: dict[int, int] = {}
         self._index: dict[int, dict[int, dict[str, Any]]] = {}
@@ -753,16 +757,22 @@ class ColdExpertBlobStore:
         self, layer_idx: int, expert_id: int, *, into: memoryview | None = None,
     ) -> dict[str, Any]:
         """Return the LRU-cached parsed expert and optionally fill its original byte span."""
+        return self._fetch(layer_idx, expert_id, into, parse=True)
+
+    def read_expert_into(self, layer_idx: int, expert_id: int, dest: memoryview) -> None:
+        """Fill a staging span without creating parsed arrays in raw-record mode."""
+        self._fetch(layer_idx, expert_id, dest, parse=False)
+
+    def _fetch(self, layer_idx: int, expert_id: int, into: memoryview | None, *, parse: bool):
         with self._lock:
             observer = self.read_observer
-            if observer is None:
-                return self._get(layer_idx, expert_id, into)
             before = self.bytes_read
-            result = self._get(layer_idx, expert_id, into)
-            observer(layer_idx, expert_id, self.bytes_read - before)
+            result = self._get(layer_idx, expert_id, into, parse=parse)
+            if observer is not None:
+                observer(layer_idx, expert_id, self.bytes_read - before)
             return result
 
-    def _get(self, layer_idx: int, expert_id: int, into: memoryview | None) -> dict[str, Any]:
+    def _get(self, layer_idx: int, expert_id: int, into: memoryview | None, *, parse: bool):
         key = (layer_idx, expert_id)
         entry = self._index[layer_idx][expert_id]
         if into is not None and (into.ndim != 1 or len(into) != entry["nbytes"] or into.format != "B"
@@ -771,6 +781,12 @@ class ColdExpertBlobStore:
             raise ValueError(f"invalid staging destination or file extent for cold expert {key}")
         hit = self._cache.get(key)
         if hit is not None:
+            self._cache.move_to_end(key)
+            self.hits += 1
+            if isinstance(hit, bytes):
+                if into is not None:
+                    into[:] = hit
+                return self._parse(entry, hit)[0] if parse else None
             if into is not None:
                 pos = 0
                 for part in entry["parts"]:
@@ -778,9 +794,7 @@ class ColdExpertBlobStore:
                     end = pos + part["nbytes"]
                     into[pos:end] = memoryview(data).cast("B")
                     pos = end
-            self._cache.move_to_end(key)
-            self.hits += 1
-            return hit
+            return hit if parse else None
 
         self.misses += 1
         if into is None:
@@ -790,6 +804,18 @@ class ColdExpertBlobStore:
             raw = into
         self.bytes_read += len(raw)
 
+        if self.raw_records:
+            if len(raw) <= self.max_cache_bytes:
+                self._remember(key, bytes(raw), len(raw))
+            return self._parse(entry, raw)[0] if parse else None
+
+        parsed, size = self._parse(entry, raw)
+        if size <= self.max_cache_bytes:
+            self._remember(key, parsed, size)
+        return parsed if parse else None
+
+    @staticmethod
+    def _parse(entry: dict[str, Any], raw: bytes | memoryview) -> tuple[dict[str, Any], int]:
         parsed: dict[str, Any] = {"gu_fmt": entry["gu_fmt"], "dn_fmt": entry["dn_fmt"], "gu": {}, "dn": {}}
         pos = 0
         for part in entry["parts"]:
@@ -799,13 +825,14 @@ class ColdExpertBlobStore:
             parsed[part["side"]][part["name"]] = arr
             pos += nb
 
-        if pos > self.max_cache_bytes:
-            return parsed
-        self._cache[key] = parsed
-        self.cur_bytes += pos
+        return parsed, pos
+
+    def _remember(self, key: tuple[int, int], record: dict[str, Any] | bytes, size: int) -> None:
+        self._cache[key] = record
+        self.cur_bytes += size
         while self.cur_bytes > self.max_cache_bytes:
             _, evicted = self._cache.popitem(last=False)
-            ev_b = sum(a.nbytes for side in ("gu", "dn") for a in evicted[side].values())
+            ev_b = (len(evicted) if isinstance(evicted, bytes)
+                    else sum(a.nbytes for side in ("gu", "dn") for a in evicted[side].values()))
             self.cur_bytes = max(0, self.cur_bytes - ev_b)
-        return parsed
 
