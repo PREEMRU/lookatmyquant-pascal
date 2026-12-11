@@ -276,8 +276,9 @@ class PackedQwen4Linear:
 class FusedPackedStage:
     """Fuses 2..8 `PackedQwen4Linear` modules sharing identical input width `n` into ONE CUDA `DenseStageGEMV` launch."""
 
-    def __init__(self, linears: list[PackedQwen4Linear], device: torch.device):
+    def __init__(self, linears: list[PackedQwen4Linear], device: torch.device, *, pascal_fixed_lut: bool = False):
         self.linears = linears
+        self.pascal_stage = None
         self.n = linears[0].n
         self.can_fuse = (
             device.type == "cuda"
@@ -288,6 +289,9 @@ class FusedPackedStage:
             from ..inkling.gemv import DenseStageGEMV
             mats = [(L.fmt, L.m, L.codes, L.scales, L.lut) for L in linears]
             self.stage = DenseStageGEMV(mats, self.n, list(range(len(linears))))
+            if pascal_fixed_lut:
+                from ..inkling.pascal_gemv import PascalFixedLUTStage
+                self.pascal_stage = PascalFixedLUTStage.try_create(self.stage, mats, device)
             self.s_in_stack = torch.stack([L.s_in for L in linears], dim=0).contiguous()
             self.all_same_m_rot = (
                 len({L.m for L in linears}) == 1
@@ -310,7 +314,12 @@ class FusedPackedStage:
         n_mats = len(self.linears)
         x_exp = x2.unsqueeze(0).expand(n_mats, T, self.n)
         xr = _fast_rht_in(x_exp, self.s_in_stack)  # [n_mats, T, n]
-        y_all = self.stage(xr[:, 0, :] if T == 1 else xr)  # [total] or [T, total]
+        if T == 1:
+            rows = xr[:, 0, :]
+            faster = self.pascal_stage
+            y_all = faster(rows) if faster is not None and faster.supports(rows) else self.stage(rows)
+        else:
+            y_all = self.stage(xr)
         if self.all_same_m_rot:
             m0 = self.linears[0].m
             yr = y_all.view(n_mats, 1, m0) if T == 1 else y_all.view(T, n_mats, m0).transpose(0, 1)
@@ -1582,7 +1591,10 @@ class Qwen4DecoderLayer:
         if self.layer_type == "linear_attention":
             self.in_proj_qkv = _mk_lin("linear_attn.in_proj_qkv")
             self.in_proj_z = _mk_lin("linear_attn.in_proj_z")
-            self.qkvz_fused = FusedPackedStage([self.in_proj_qkv, self.in_proj_z], device)
+            self.qkvz_fused = FusedPackedStage(
+                [self.in_proj_qkv, self.in_proj_z], device,
+                pascal_fixed_lut=os.environ.get("LAMQ_QWEN4_PASCAL_QKVZ") == "1",
+            )
             self.out_proj = _mk_lin("linear_attn.out_proj")
             self.in_proj_a = steering[f"{pref}.linear_attn.in_proj_a.weight"].to(device=device, dtype=torch.float32).contiguous()
             self.in_proj_b = steering[f"{pref}.linear_attn.in_proj_b.weight"].to(device=device, dtype=torch.float32).contiguous()

@@ -739,6 +739,42 @@ class DeltaNetPrefillTests(unittest.TestCase):
 
 
 @NEEDS_GPU
+class PascalFixedLUTTests(unittest.TestCase):
+    def test_exact_packed_formats_and_current_stream(self):
+        from runtime_cuda.inkling.gemv import DenseStageGEMV
+        from runtime_cuda.inkling.pascal_gemv import PascalFixedLUTStage
+
+        device = torch.device(DEV)
+        if torch.cuda.get_device_capability(device) != (6, 1):
+            self.skipTest("requires SM 6.1")
+        generator = torch.Generator(device=device).manual_seed(610)
+        n = 2048
+        mats = []
+        for bits in (4, 5, 6, 8):
+            m = 33 + bits
+            codes = torch.randint(0, 256, (m, n * bits // 8), device=device,
+                                  dtype=torch.uint8, generator=generator)
+            scales = torch.rand(m, device=device, dtype=torch.float16, generator=generator)
+            table = torch.rand(1 << bits, device=device, generator=generator).mul_(2).sub_(1)
+            mats.append((f"lm{bits}", m, codes, scales, table))
+        reference = DenseStageGEMV(mats, n, list(range(len(mats))), BLOCK_M=16, BLOCK_C=32,
+                                   num_warps=2, num_stages=3, split_k=1)
+        faster = PascalFixedLUTStage.try_create(reference, mats, device)
+        if faster is None:
+            self.skipTest("requires the optional CUDA extension toolchain")
+        other = torch.cuda.Stream(device=device)
+        other.wait_stream(torch.cuda.current_stream(device))
+        with torch.cuda.stream(other):
+            x = torch.rand((len(mats), n), device=device, generator=generator).mul_(2).sub_(1)
+            self.assertTrue(faster.supports(x))
+            self.assertFalse(faster.supports(x.unsqueeze(1)))
+            expected = reference(x)
+            actual = faster(x)
+        other.synchronize()
+        self.assertTrue(torch.equal(actual.view(torch.int32), expected.view(torch.int32)))
+
+
+@NEEDS_GPU
 @unittest.skipUnless(FIXTURE.exists(), "needs the mini Qwen4 fixture from tests/test_qwen4_runtime.py")
 class Qwen4ModelGpuTests(unittest.TestCase):
     @classmethod
