@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import time
 import weakref
@@ -564,6 +565,11 @@ class PackedQwen4MoE:
         self.luts = luts
         self.cold_store = cold_store
         self.is_split = bool(layer_meta.get("is_split", False))
+        self._split_single_token = (
+            self.is_split and device.type == "cuda"
+            and os.environ.get("LAMQ_QWEN4_SPLIT_SINGLE_TOKEN") == "1"
+            and torch.cuda.get_device_capability(device) == (6, 1)
+        )
         pref = f"model.language_model.layers.{layer_idx}"
 
         self.router_w = steering[f"{pref}.mlp.gate.weight"].to(device=device, dtype=torch.float32).contiguous()
@@ -845,7 +851,16 @@ class PackedQwen4MoE:
 
         # Prefill / split-Flash / CPU reference path
         out = torch.zeros_like(x)
-        idx_cpu = topk_idx.detach().cpu().numpy()
+        idx_cpu = topk_idx.detach().cpu()
+        if self._split_single_token and B == T == 1 and x.dtype == torch.bfloat16 and x.is_contiguous():
+            # Match the reference expert order and round each weighted contribution before adding.
+            weights = topk_w[0]
+            for slot, expert in sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1]):
+                y_e = self._run_one_expert(expert, x, xr_all)
+                out.add_((y_e * weights[slot:slot + 1]).to(out.dtype))
+            return (out + sh).reshape(B, T, H)
+
+        idx_cpu = idx_cpu.numpy()
         for e in np.unique(idx_cpu).tolist():
             tok_pos, k_pos = np.where(idx_cpu == e)
             tok_t = torch.from_numpy(tok_pos).to(device=x.device, dtype=torch.long)

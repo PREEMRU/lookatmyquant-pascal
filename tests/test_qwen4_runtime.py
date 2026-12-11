@@ -847,6 +847,51 @@ class PeriodicModelParityTest(unittest.TestCase):
     def test_mixed_rotations_with_nvfp4_and_flash_experts(self):
         self._check_periodic_model(v4_layout=False, mixed=True)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+    @torch.inference_mode()
+    def test_pascal_split_single_token_matches_bf16_reference(self):
+        from runtime_cuda.qwen4 import Qwen4CUDAModel
+
+        if torch.cuda.get_device_capability() != (6, 1):
+            self.skipTest("T2 is specific to SM 6.1")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            formats = (*PERIODIC_FORMATS, "rtr1p5", "nvfp4r")
+            _, split, _ = _make_mini_qwen4_fixture(Path(tmp), periodic=True, expert_formats=formats)
+            path = split / "layer_00_meta.json"
+            meta = json.loads(path.read_text())
+            for side in ("gu", "dn"):
+                meta["experts"][f"{side}_formats"].setdefault("rtr1p5", {"count": 0})["out_rot"] = False
+            path.write_text(json.dumps(meta))
+
+            with patch.dict(os.environ, {"LAMQ_QWEN4_SPLIT_SINGLE_TOKEN": "1"}):
+                model = Qwen4CUDAModel(split, device="cuda", router_mode="stock")
+            self.addCleanup(model.close)
+            moe = model.layers[0].mlp
+            self.assertTrue(moe._split_single_token)
+            x = torch.linspace(1., -1., moe.H, device="cuda").bfloat16().view(1, 1, -1)
+            for low, high in ((0, 3), (4, 7), (0, 7)):
+                with self.subTest(experts=(low, high)):
+                    # The highest-weight expert is second in the accumulation order.
+                    moe.router_w.zero_()
+                    moe.router_w[low, 0] = 1.
+                    moe.router_w[high, 0] = 2.
+                    moe._split_single_token = False
+                    reference = moe(x)
+                    moe._split_single_token = True
+                    with patch.object(moe, "_run_one_expert", wraps=moe._run_one_expert) as evaluate, \
+                         patch.object(torch.Tensor, "index_add_", side_effect=AssertionError("used reference reduction")):
+                        actual = moe(x)
+                    self.assertEqual([call.args[0] for call in evaluate.call_args_list], [low, high])
+                    self.assertTrue(torch.equal(actual.view(torch.int16), reference.view(torch.int16)))
+
+            for shape in ((1, 2, moe.H), (2, 1, moe.H)):
+                states = x.expand(shape).contiguous()
+                moe._split_single_token = False
+                reference = moe(states)
+                moe._split_single_token = True
+                self.assertTrue(torch.equal(moe(states).view(torch.int16), reference.view(torch.int16)))
+
     def _check_periodic_model(self, v4_layout, mixed=False):
         from runtime_cuda.qwen4 import Qwen4CUDAModel
 
