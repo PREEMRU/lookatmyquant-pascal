@@ -30,3 +30,15 @@
 | D26 | Accepted for opt-in | Keep the original fixed-rate QKV+Z codes and load their LUT once per Pascal CUDA block into shared memory. Preserve FP32 accumulation and the stock reduction. All eligible layers passed bitwise checks. The 64-token pair improved from 2.742 to 3.058 tok/s at zero process swap. [T1c results](PROGRESS.md#контрольная-точка-t1c) |
 
 Sources for CUDA constraints and tuning context. [CUDA 12.6 Best Practices](https://docs.nvidia.com/cuda/archive/12.6.2/cuda-c-best-practices-guide/index.html) · [PyTorch 2.14 CUDA semantics](https://docs.pytorch.org/docs/2.14/notes/cuda.html) · [NVIDIA CUDA Graph best practices](https://docs.nvidia.com/dl-cuda-graph/1.0/torch-cuda-graph/best-practices.html) · [Pascal Tuning Guide](https://docs.nvidia.com/cuda/pascal-tuning-guide/)
+
+## Stage V2
+
+| ID | Статус | Решение и основание |
+|---|---|---|
+| D27 | Принято для реализации V2.1 | На реальных весах LM+RTR вся голова 29,837 → 8,091 мс. На anchor BAAB 3,198 → 3,409 т/с при VmSwap 0. Сохранить bucket order, FP32 butterfly и штатный inv_perm. Требуется отдельный runtime A/B. |
+| D28 | Следующая специализация | 40/40 выходных LM-матриц прошли FP32 и BF16 на двух входах. Включать отдельно от головы. Для RTR cold одиночные формы прошли, перенос на grouped с ненулевыми смещениями требует нового gate. Единый backend для всех GPU пока не обоснован. |
+| D29 | Только отдельный профиль кеша | ABCCBA на d4ac2de, 1024 МиБ дали +3,4…5,8% при 0 VmSwap. До порога VRAM оставалось всего 195 МиБ в той серии. Удерживать 512 по умолчанию до квалификации после интеграции и на длинном контексте. |
+| D30 | Отложено | Копирование предыдущего маршрута не предсказало ни одного нового промаха. Симуляции квот и устранения фрагментации не прошли 10% по missed bytes. Пересмотреть на новых длинных трассах и после изменения residency. Не повторять T5c без измеримого перекрытия. |
+| D31 | Отложено | Один n-gram replay не оправдывает новый proposer. На code нет принятых предложений, на anchor безубыточный T2 требует <545 мс с накладными расходами при C1=327 мс. Сначала переоценить точный verifier, затем coverage и rollback на текущем C1. |
+| D32 | Исключено из stock | DP4A с квантованием активаций, изменение LUT и редукции, пропуск экспертов и иной KV меняют арифметику. Только отдельное исследование качества по согласованию. Для CPU offload, графов и persistent kernels сначала измерить открытое окно после GEMV. |
+| D33 | Пилот прошёл, интеграция впереди | Совместная ABBA головы, выходов и 1024 МиБ дала +17,9% / +13,0% / +13,8%, точные ID и нулевой VmSwap. Минимальный наблюдаемый запас 1182 МиБ. Отдельно принять флаги по [TASKS_V2](TASKS_V2.md). Результат не устанавливает скорость на 8K. |
