@@ -123,4 +123,37 @@ model=work/models/qwen4-5.3-13.5gb
   > "$profile_dir/t3-trace.log" 2>&1
 ```
 
+## Контрольная точка T4a
+
+- Проверка реальных resident slabs охватила GU и DN во всех 40 слоях, оба формата RTR3/RTR4 и до восьми экспертов на замер. Все 80 сравнений FP32 совпали побитово при геометрии исходного `single:rt`. На четырёх выбранных слоях изолированное время проекций снизилось на 4–19%. Скрипт `../optimization-profile/t4a_geometry.py`, лог `t4a-geometry.log`. Замер охватывает ядро и запуск с готовыми активациями, время полного ответа проверяется отдельно.
+- `LAMQ_QWEN4_GROUPED_HOT=1` включает T4a на SM 6.1 вместе с T2. Для не менее двух совместимых экспертов доступны один вызов на сторону для trellis slabs и отдельный вызов для NVFP4R. Выбор LUT и слотов сохраняется, RHT и SwiGLU идут по исходным операциям. Результаты экспертов добавляются последовательно в отсортированном порядке с исходным BF16 округлением. Приёмы T3 могут быть включены независимо.
+- CPU suite: 23 passed, 19 skipped, 61 subtests passed. GTX 1070: 59 passed, 16 skipped, 217 subtests passed. Отдельная CUDA-фикстура проверила побитовый результат отдельных экспертов и итог MoE, включая mixed NVFP4R/RTR, маски вращения и fallback, с отключённым T3.
+- Полная модель, A/B/B/A с T2+T3 на обеих сторонах и T4a только в B, 256 МиБ CPU LRU, BF16 KV, greedy, prefill chunk 16, stock. Ответы `391` в прогреве, все 24 контрольных ID и все 20 дополнительных ID совпали с хешами T3. Загрузка 5,47 с. Пул T3 и групповые метаданные оставались выделены на обеих сторонах. Средний RSS основного запроса 6,22 ГиБ, пик PyTorch allocated 4,93 ГиБ и reserved 5,19 ГиБ, swap 0. Физические чтения с prefill 3,83 → 3,79 ГиБ на основном и 4,26 → 4,26 ГиБ на дополнительном запросе.
+
+| Запрос | Decode A → B, токена/с | Изменение | TTFT A → B |
+|---|---:|---:|---:|
+| Контрольный, два повтора на профиль | 1,646 → 1,670 | +1,44% | 15,70 → 15,72 с |
+| Дополнительный, один повтор на профиль | 1,580 → 1,591 | +0,65% | 14,43 → 14,52 с |
+
+- На первом decode-шаге Kineto насчитал 640 → 590 trellis GEMV (558 одиночных и 32 групповых), −7,8%. Оба прогона вернули ID `[2, 155148]` и сделали по 40 передач весов из pinned-буфера. Отдельная группировка hot принята как opt-in. Пороги всей T4 (+15% decode и ≥2× меньше запусков GEMV) пока впереди. Следующий этап — T4b на существующем пуле T3.
+
+Из папки чата, последовательно. Рабочие скрипты и логи находятся в `work/optimization-profile`.
+
+```bash
+source work/optimization-profile/env.sh
+vpy="$PWD/work/.venv/bin/python"
+profile_dir="$PWD/work/optimization-profile"
+model=work/models/qwen4-5.3-13.5gb
+"$vpy" -u "$profile_dir/t4a_geometry.py" "$model"
+(
+  cd work/lookatmyquant
+  CUDA_VISIBLE_DEVICES="" "$vpy" -m pytest -q tests/test_qwen4_runtime.py
+  LAMQ_QWEN4_SPLIT_SINGLE_TOKEN=1 LAMQ_QWEN4_COLD_STAGING=1 LAMQ_QWEN4_GROUPED_HOT=1 \
+    "$vpy" -m pytest -q runtime_cuda/tests/test_qwen4_triton.py tests/test_qwen4_runtime.py
+)
+"$vpy" -u "$profile_dir/t4a_eval.py" "$model" > "$profile_dir/t4a-ab.log" 2>&1
+"$vpy" -u "$profile_dir/t4a_eval.py" "$model" --trace-dir "$profile_dir/t4a-traces" \
+  > "$profile_dir/t4a-trace.log" 2>&1
+```
+
 [Полная архитектура](OPTIMIZATION_PLAN.md)

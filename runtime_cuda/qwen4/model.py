@@ -546,6 +546,74 @@ class PackedQwen4LMHead:
         return logits.reshape(*orig, self.V)
 
 
+class _GroupedHotSide:
+    """Project resident experts from their original slabs at single-GEMV geometry."""
+
+    def __init__(self, slabs, luts, fmt_ids, slots, m: int, n: int, device: torch.device):
+        from ..inkling.gemv import MoESideGEMV
+        from ..inkling.tuning import tuning_for
+
+        self.slabs, self.slots, self.m, self.n = slabs, slots, m, n
+        self.formats = tuple(ID_TO_FMT[int(fmt)] for fmt in fmt_ids)
+        formats = [fmt for fmt in slabs if is_rtr_fmt(fmt) and _can_use_dense_stage(fmt, n, device)]
+        if len(formats) > MoESideGEMV.NV_SLAB:
+            formats = []
+        supported = set(formats)
+        if "nvfp4r" in slabs and n % 16 == 0:
+            supported.add("nvfp4r")
+        self.supported = tuple(self.formats[e] in supported and int(slot) >= 0 for e, slot in enumerate(slots))
+        self.trellis = None
+        if formats:
+            fmt_to_slab = {fmt: i for i, fmt in enumerate(formats)}
+            slab_of = torch.tensor([fmt_to_slab.get(f, 0) for f in self.formats], dtype=torch.int32, device=device)
+            loc_of = torch.tensor(slots, dtype=torch.int32, device=device)
+            packed = [(f, slabs[f]["codes"], slabs[f]["scales"], luts[f]) for f in formats]
+            bm, bc, warps, stages = tuning_for(device).gemv_cfg("single:rt")
+            self.trellis = MoESideGEMV(packed, slab_of, loc_of, m, n, BLOCK_M=bm, BLOCK_C=bc,
+                                       num_warps=warps, num_stages=stages)
+
+    def __call__(
+        self, experts: list[int], inputs: list[torch.Tensor], shared_rotated: torch.Tensor | None = None,
+        trellis_ids: torch.Tensor | None = None,
+    ) -> list[torch.Tensor]:
+        from ..inkling.gemv import nvfp4_gemv
+
+        kinds: dict[bool, list[int]] = {}
+        for i, expert in enumerate(experts):
+            kinds.setdefault(self.formats[expert] == "nvfp4r", []).append(i)
+
+        outputs = list(inputs)
+        for nv, group in kinds.items():
+            eids = [experts[i] for i in group]
+            if nv:
+                slab = self.slabs["nvfp4r"]
+                slots = [int(self.slots[e]) for e in eids]
+                rows = [_block16_rht_in(inputs[i], slab["s_blk"][slot]) for i, slot in zip(group, slots)]
+                x = torch.cat(rows) if len(rows) > 1 else rows[0]
+                ids = torch.tensor(slots, dtype=torch.int32, device=x.device)
+                y = nvfp4_gemv(x, slab["codes"], slab["block_scales"], slab["outer"], self.m, self.n, ids)
+            else:
+                assert self.trellis is not None
+                x = shared_rotated
+                if x is None:
+                    rows = [_fast_rht_in(inputs[i], self.slabs[self.formats[e]]["s_in"][int(self.slots[e])])
+                            for i, e in zip(group, eids)]
+                    x = torch.cat(rows) if len(rows) > 1 else rows[0]
+                ids = trellis_ids
+                if ids is None:
+                    ids = torch.tensor(eids, dtype=torch.int32, device=x.device)
+                y = self.trellis(x, ids, len(group) if shared_rotated is not None else 1)
+
+            for row, i in enumerate(group):
+                result = y[row:row + 1]
+                e = experts[i]
+                signs = self.slabs[self.formats[e]].get("s_out")
+                if signs is not None:
+                    result = _fast_rht_out(result, signs[int(self.slots[e])])
+                outputs[i] = result.to(inputs[i].dtype)
+        return outputs
+
+
 class PackedQwen4MoE:
     """256-expert MoE + gated shared expert with zero-sync fused `MoESideGEMV` on whole-RAM CUDA builds."""
 
@@ -572,6 +640,7 @@ class PackedQwen4MoE:
             and os.environ.get("LAMQ_QWEN4_SPLIT_SINGLE_TOKEN") == "1"
             and torch.cuda.get_device_capability(device) == (6, 1)
         )
+        self._grouped_hot: tuple[_GroupedHotSide, _GroupedHotSide] | None = None
         pref = f"model.language_model.layers.{layer_idx}"
 
         self.router_w = steering[f"{pref}.mlp.gate.weight"].to(device=device, dtype=torch.float32).contiguous()
@@ -643,6 +712,30 @@ class PackedQwen4MoE:
         self._fast_moe = False
         if device.type == "cuda" and not self.is_split:
             self._init_fast_cuda_moe(em, device)
+        if self._split_single_token and os.environ.get("LAMQ_QWEN4_GROUPED_HOT") == "1":
+            self._grouped_hot = (
+                _GroupedHotSide(self.gu_slabs, self.gu_luts, self.gu_fmt, self.gu_slot, 2 * self.I, self.H, device),
+                _GroupedHotSide(self.dn_slabs, self.dn_luts, self.dn_fmt, self.dn_slot, self.H, self.I, device),
+            )
+
+    def _run_hot_group(
+        self, routes: list[tuple[int, int]], x: torch.Tensor, rotated: torch.Tensor,
+    ) -> dict[int, torch.Tensor]:
+        if self._grouped_hot is None:
+            return {}
+        gu_side, dn_side = self._grouped_hot
+        experts = [e for _, e in routes if gu_side.supported[e] and dn_side.supported[e]]
+        if len(experts) < 2:
+            return {}
+        ids = None
+        if all(gu_side.formats[e] != "nvfp4r" and dn_side.formats[e] != "nvfp4r" for e in experts):
+            ids = torch.tensor(experts, dtype=torch.int32, device=x.device)
+        gu_rows = gu_side(experts, [x] * len(experts), rotated, ids)
+        mid = []
+        for row in gu_rows:
+            gate, up = row.chunk(2, dim=-1)
+            mid.append(F.silu(gate) * up)
+        return dict(zip(experts, dn_side(experts, mid, trellis_ids=ids)))
 
     def _output_signs(self, side: str, fmt: str, bits: torch.Tensor | np.ndarray | None, width: int) -> torch.Tensor | None:
         # Cold-only formats can be absent from split metadata. Their payload decides the default.
@@ -865,13 +958,17 @@ class PackedQwen4MoE:
             # Match the reference expert order and round each weighted contribution before adding.
             weights = topk_w[0]
             routes = sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1])
+            # Enqueue resident work before the host prepares cold records.
+            grouped = self._run_hot_group(routes, x, xr_all)
             lease = nullcontext({})
             if self.expert_staging is not None:
                 cold = [expert for _, expert in routes if self.gu_slot[expert] < 0]
                 lease = self.expert_staging.batch(self.layer_idx, cold, self.H, self.I)
             with lease as staged:
                 for slot, expert in routes:
-                    y_e = self._run_one_expert(expert, x, xr_all, staged.get(expert))
+                    y_e = grouped.get(expert)
+                    if y_e is None:
+                        y_e = self._run_one_expert(expert, x, xr_all, staged.get(expert))
                     out.add_((y_e * weights[slot:slot + 1]).to(out.dtype))
             return (out + sh).reshape(B, T, H)
 
