@@ -546,6 +546,31 @@ class PackedQwen4LMHead:
         return logits.reshape(*orig, self.V)
 
 
+def _batched_expert_input_rotation(rows: list[torch.Tensor], signs: list[torch.Tensor]) -> torch.Tensor:
+    if len(rows) == 1:
+        return _fast_rht_in(rows[0], signs[0])
+    return _fast_rht_in(torch.stack(rows), torch.stack(signs)).squeeze(1)
+
+
+def _batched_expert_output_rotation(y: torch.Tensor, signs: list[torch.Tensor | None]) -> torch.Tensor:
+    if all(sign is None for sign in signs):
+        return y
+    if len(signs) > 1 and all(sign is not None for sign in signs):
+        return _fast_rht_out(y.unsqueeze(1), torch.stack(signs)).squeeze(1)
+    # Mixed masks use the reference transform for only the rotated rows.
+    rows = []
+    for i, sign in enumerate(signs):
+        row = y[i:i + 1]
+        rows.append(row if sign is None else _fast_rht_out(row, sign))
+    return torch.cat(rows) if len(rows) > 1 else rows[0]
+
+
+def _split_swiglu(gu: torch.Tensor) -> torch.Tensor:
+    gate, up = gu.chunk(2, dim=-1)
+    # Keep the BF16 result of SiLU before the BF16 multiply.
+    return F.silu(gate) * up
+
+
 class _GroupedHotSide:
     """Project resident experts from their original slabs at single-GEMV geometry."""
 
@@ -574,7 +599,7 @@ class _GroupedHotSide:
 
     def __call__(
         self, experts: list[int], inputs: list[torch.Tensor], shared_rotated: torch.Tensor | None = None,
-        trellis_ids: torch.Tensor | None = None,
+        trellis_ids: torch.Tensor | None = None, *, batch_transforms: bool = False,
     ) -> list[torch.Tensor]:
         from ..inkling.gemv import nvfp4_gemv
 
@@ -596,13 +621,25 @@ class _GroupedHotSide:
                 assert self.trellis is not None
                 x = shared_rotated
                 if x is None:
-                    rows = [_fast_rht_in(inputs[i], self.slabs[self.formats[e]]["s_in"][int(self.slots[e])])
-                            for i, e in zip(group, eids)]
-                    x = torch.cat(rows) if len(rows) > 1 else rows[0]
+                    rows = [inputs[i] for i in group]
+                    signs = [self.slabs[self.formats[e]]["s_in"][int(self.slots[e])] for e in eids]
+                    if batch_transforms:
+                        x = _batched_expert_input_rotation(rows, signs)
+                    else:
+                        rows = [_fast_rht_in(row, sign) for row, sign in zip(rows, signs)]
+                        x = torch.cat(rows) if len(rows) > 1 else rows[0]
                 ids = trellis_ids
                 if ids is None:
                     ids = torch.tensor(eids, dtype=torch.int32, device=x.device)
                 y = self.trellis(x, ids, len(group) if shared_rotated is not None else 1)
+
+            if batch_transforms:
+                signs = [self.slabs[self.formats[e]]["s_out"][int(self.slots[e])]
+                         if "s_out" in self.slabs[self.formats[e]] else None for e in eids]
+                result = _batched_expert_output_rotation(y, signs).to(inputs[group[0]].dtype)
+                for row, i in enumerate(group):
+                    outputs[i] = result[row:row + 1]
+                continue
 
             for row, i in enumerate(group):
                 result = y[row:row + 1]
@@ -641,6 +678,12 @@ class PackedQwen4MoE:
             and torch.cuda.get_device_capability(device) == (6, 1)
         )
         self._grouped_hot: tuple[_GroupedHotSide, _GroupedHotSide] | None = None
+        self._batch_expert_transforms = (
+            self._split_single_token and os.environ.get("LAMQ_QWEN4_BATCH_EXPERT_TRANSFORMS") == "1"
+        )
+        self._fused_expert_reduce = (
+            self._split_single_token and HAS_TRITON and os.environ.get("LAMQ_QWEN4_FUSED_EXPERT_REDUCE") == "1"
+        )
         pref = f"model.language_model.layers.{layer_idx}"
 
         self.router_w = steering[f"{pref}.mlp.gate.weight"].to(device=device, dtype=torch.float32).contiguous()
@@ -734,12 +777,13 @@ class PackedQwen4MoE:
         ids = None
         if all(gu_side.formats[e] != "nvfp4r" and dn_side.formats[e] != "nvfp4r" for e in experts):
             ids = torch.tensor(experts, dtype=torch.int32, device=x.device)
-        gu_rows = gu_side(experts, [x] * len(experts), rotated, ids)
-        mid = []
-        for row in gu_rows:
-            gate, up = row.chunk(2, dim=-1)
-            mid.append(F.silu(gate) * up)
-        return dict(zip(experts, dn_side(experts, mid, trellis_ids=ids)))
+        batched = self._batch_expert_transforms
+        gu_rows = gu_side(experts, [x] * len(experts), rotated, ids, batch_transforms=batched)
+        if batched:
+            mid = list(_split_swiglu(torch.cat(gu_rows)).split(1))
+        else:
+            mid = [_split_swiglu(row) for row in gu_rows]
+        return dict(zip(experts, dn_side(experts, mid, trellis_ids=ids, batch_transforms=batched)))
 
     def _run_staged_group(
         self, projections: list[StagedProjection], staged: dict[int, dict[str, dict[str, torch.Tensor]]],
@@ -747,7 +791,13 @@ class PackedQwen4MoE:
     ) -> dict[int, torch.Tensor]:
         from ..inkling.gemv import packed_arena_gemv
 
-        def finish(y: torch.Tensor, projection: StagedProjection, row: int, expert: int) -> torch.Tensor:
+        def finish(y: torch.Tensor, projection: StagedProjection) -> torch.Tensor:
+            if projection.fmt in self._disabled_out_rot[projection.side]:
+                return y
+            signs = [staged[e][projection.side].get("s_out") for e in projection.experts]
+            return _batched_expert_output_rotation(y, signs)
+
+        def finish_one(y: torch.Tensor, projection: StagedProjection, row: int, expert: int) -> torch.Tensor:
             result = y[row:row + 1]
             signs = staged[expert][projection.side].get("s_out")
             if signs is not None and projection.fmt not in self._disabled_out_rot[projection.side]:
@@ -762,21 +812,30 @@ class PackedQwen4MoE:
                 rotated, projection.codes, projection.scales, projection.offsets, projection.fmt,
                 2 * self.I, self.H, self.gu_luts[projection.fmt], x_div=len(projection.experts),
             )
-            for row, expert in enumerate(projection.experts):
-                gu = finish(y, projection, row, expert).to(x.dtype)
-                gate, up = gu.chunk(2, dim=-1)
-                mid[expert] = F.silu(gate) * up
+            if self._batch_expert_transforms:
+                mid.update(zip(projection.experts, _split_swiglu(finish(y, projection).to(x.dtype)).split(1)))
+            else:
+                for row, expert in enumerate(projection.experts):
+                    mid[expert] = _split_swiglu(finish_one(y, projection, row, expert).to(x.dtype))
         for projection in projections:
             if projection.side != "dn":
                 continue
-            rows = [_fast_rht_in(mid[e], staged[e]["dn"]["s_in"]) for e in projection.experts]
-            inputs = torch.cat(rows) if len(rows) > 1 else rows[0]
+            rows = [mid[e] for e in projection.experts]
+            signs = [staged[e]["dn"]["s_in"] for e in projection.experts]
+            if self._batch_expert_transforms:
+                inputs = _batched_expert_input_rotation(rows, signs)
+            else:
+                rows = [_fast_rht_in(row, sign) for row, sign in zip(rows, signs)]
+                inputs = torch.cat(rows) if len(rows) > 1 else rows[0]
             y = packed_arena_gemv(
                 inputs, projection.codes, projection.scales, projection.offsets, projection.fmt,
                 self.H, self.I, self.dn_luts[projection.fmt],
             )
-            for row, expert in enumerate(projection.experts):
-                outputs[expert] = finish(y, projection, row, expert).to(mid[expert].dtype)
+            if self._batch_expert_transforms:
+                outputs.update(zip(projection.experts, finish(y, projection).to(rows[0].dtype).split(1)))
+            else:
+                for row, expert in enumerate(projection.experts):
+                    outputs[expert] = finish_one(y, projection, row, expert).to(mid[expert].dtype)
         return outputs
 
     def _output_signs(self, side: str, fmt: str, bits: torch.Tensor | np.ndarray | None, width: int) -> torch.Tensor | None:
@@ -994,9 +1053,11 @@ class PackedQwen4MoE:
             return (out + sh).reshape(B, T, H)
 
         # Prefill / split-Flash / CPU reference path
-        out = torch.zeros_like(x)
+        single = self._split_single_token and B == T == 1 and x.dtype == torch.bfloat16 and x.is_contiguous()
+        fuse_reduce = single and self._fused_expert_reduce and 0 < K <= 8 and sh.dtype == torch.bfloat16
+        out = None if fuse_reduce else torch.zeros_like(x)
         idx_cpu = topk_idx.detach().cpu()
-        if self._split_single_token and B == T == 1 and x.dtype == torch.bfloat16 and x.is_contiguous():
+        if single:
             # Match the reference expert order and round each weighted contribution before adding.
             weights = topk_w[0]
             routes = sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1])
@@ -1007,6 +1068,7 @@ class PackedQwen4MoE:
             if self.expert_staging is not None:
                 cold = [expert for _, expert in routes if self.gu_slot[expert] < 0]
                 lease = self.expert_staging.batch(self.layer_idx, cold, self.H, self.I, projections=projections)
+            contributions, route_weights = [], []
             with lease as staged:
                 if projections:
                     grouped.update(self._run_staged_group(projections, staged, x, xr_all))
@@ -1014,7 +1076,19 @@ class PackedQwen4MoE:
                     y_e = grouped.get(expert)
                     if y_e is None:
                         y_e = self._run_one_expert(expert, x, xr_all, staged.get(expert))
-                    out.add_((y_e * weights[slot:slot + 1]).to(out.dtype))
+                    weight = weights[slot:slot + 1]
+                    if fuse_reduce:
+                        contributions.append(y_e)
+                        route_weights.append(weight)
+                    else:
+                        out.add_((y_e * weight).to(out.dtype))
+                if fuse_reduce and all(y.dtype == torch.bfloat16 for y in contributions):
+                    from .expert_reduce import ordered_expert_reduce
+                    return ordered_expert_reduce(contributions, route_weights, sh).reshape(B, T, H)
+                if fuse_reduce:
+                    out = torch.zeros_like(x)
+                    for y_e, weight in zip(contributions, route_weights):
+                        out.add_((y_e * weight).to(out.dtype))
             return (out + sh).reshape(B, T, H)
 
         idx_cpu = idx_cpu.numpy()

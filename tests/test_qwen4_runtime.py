@@ -847,6 +847,41 @@ class PeriodicModelParityTest(unittest.TestCase):
     def test_mixed_rotations_with_nvfp4_and_flash_experts(self):
         self._check_periodic_model(v4_layout=False, mixed=True)
 
+    def _check_grouped_postops(self, moe, x):
+        with patch.object(moe, "_batch_expert_transforms", False), patch.object(moe, "_fused_expert_reduce", False):
+            reference = moe(x).view(torch.int16)
+        for batch, reduce in ((True, False), (False, True), (True, True)):
+            with self.subTest(batch=batch, reduce=reduce):
+                with patch.object(moe, "_batch_expert_transforms", batch), patch.object(moe, "_fused_expert_reduce", reduce):
+                    self.assertTrue(torch.equal(moe(x).view(torch.int16), reference))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+    @torch.inference_mode()
+    def test_pascal_bf16_postops_preserve_rounding(self):
+        from runtime_cuda.qwen4.expert_reduce import ordered_expert_reduce
+        from runtime_cuda.qwen4.model import _split_swiglu
+
+        if torch.cuda.get_device_capability() != (6, 1):
+            self.skipTest("T4c is specific to SM 6.1")
+        # All finite BF16 gate patterns, including signed zeros and subnormals.
+        bits = torch.arange(65536, device="cuda", dtype=torch.int32)
+        gate = bits[(bits & 0x7f80) != 0x7f80].to(torch.int16).view(torch.bfloat16).reshape(8, -1)
+        up = torch.linspace(-1., 1., gate.shape[-1], device="cuda").bfloat16().expand_as(gate)
+        gu = torch.cat((gate, up), dim=-1)
+        ref = torch.cat([_split_swiglu(row) for row in gu.split(1)])
+        self.assertTrue(torch.equal(_split_swiglu(gu).view(torch.int16), ref.view(torch.int16)))
+        # Terms spanning a range of magnitudes make round-after-each-add observable.
+        rows = [row for row in up.split(1)]
+        weights = list(torch.tensor([0.75, -1.0, 0.125, 1., 0.013, -0.75, 0.5039, -0.002],
+                                    dtype=torch.bfloat16, device="cuda").split(1))
+        shared = torch.flip(up[:1], dims=[1])
+        for k in (1, 2, 8):
+            ref = torch.zeros_like(shared)
+            for row, weight in zip(rows[:k], weights[:k]):
+                ref.add_(row * weight)
+            self.assertTrue(torch.equal(ordered_expert_reduce(rows[:k], weights[:k], shared).view(torch.int16),
+                                        (ref + shared).view(torch.int16)))
+
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
     @torch.inference_mode()
     def test_pascal_grouped_staged_experts_match_individual(self):
@@ -890,6 +925,7 @@ class PeriodicModelParityTest(unittest.TestCase):
                     with patch.object(moe, "_grouped_cold", False):
                         ref = moe(x[None])
                     self.assertTrue(torch.equal(moe(x[None]).view(torch.int16), ref.view(torch.int16)))
+                    self._check_grouped_postops(moe, x[None])
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
     @torch.inference_mode()
@@ -930,6 +966,7 @@ class PeriodicModelParityTest(unittest.TestCase):
                     with patch.object(moe, "_grouped_hot", None):
                         ref = moe(x[None])
                     self.assertTrue(torch.equal(moe(x[None]).view(torch.int16), ref.view(torch.int16)))
+                    self._check_grouped_postops(moe, x[None])
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
     @torch.inference_mode()
