@@ -689,6 +689,24 @@ def compute_qwen4_ngram_ids_np(
     return full, new_ctx
 
 
+_COLD_PART_DTYPES = {
+    "uint8": np.uint8, "int8": np.int8, "int32": np.int32, "uint32": np.uint32,
+    "float16": np.float16, "float32": np.float32,
+}
+
+
+def _preadv_exact(fd: int, dest: memoryview, offset: int) -> None:
+    done = 0
+    while done < len(dest):
+        try:
+            count = os.preadv(fd, [dest[done:]], offset + done)
+        except InterruptedError:
+            continue
+        if not count:
+            raise EOFError(f"short preadv: got {done} of {len(dest)} bytes at offset {offset}")
+        done += count
+
+
 class ColdExpertBlobStore:
     """Thread-safe 4096B-aligned `pread` + bounded LRU cache for Stage 5 / Stage 6 cold flash experts."""
 
@@ -699,6 +717,7 @@ class ColdExpertBlobStore:
         self.cur_bytes = 0
         self._cache: OrderedDict[tuple[int, int], dict[str, Any]] = OrderedDict()
         self._fds: dict[int, int] = {}
+        self._file_sizes: dict[int, int] = {}
         self._index: dict[int, dict[int, dict[str, Any]]] = {}
         self.hits = 0
         self.misses = 0
@@ -711,6 +730,7 @@ class ColdExpertBlobStore:
                 cfile = exp.get("cold_file")
                 if cfile:
                     self._fds[li] = os.open(str(self.dir / cfile), os.O_RDONLY)
+                    self._file_sizes[li] = os.fstat(self._fds[li]).st_size
                     self._index[li] = {int(k): v for k, v in exp.get("cold_index", {}).items()}
         except Exception:
             self.close()
@@ -721,40 +741,60 @@ class ColdExpertBlobStore:
             for fd in self._fds.values():
                 os.close(fd)
             self._fds.clear()
+            self._file_sizes.clear()
             self._cache.clear()
             self.cur_bytes = 0
 
-    def get_expert_raw(self, layer_idx: int, expert_id: int) -> dict[str, Any]:
-        """Return parsed numpy dict `{gu_fmt, dn_fmt, gu: {...}, dn: {...}}` for a cold expert (LRU cached)."""
+    def record_layout(self, layer_idx: int, expert_id: int) -> tuple[dict[str, Any], int]:
+        """Return the record metadata and file extent for staging validation."""
+        return self._index[layer_idx][expert_id], self._file_sizes[layer_idx]
+
+    def get_expert_raw(
+        self, layer_idx: int, expert_id: int, *, into: memoryview | None = None,
+    ) -> dict[str, Any]:
+        """Return the LRU-cached parsed expert and optionally fill its original byte span."""
         with self._lock:
             observer = self.read_observer
             if observer is None:
-                return self._get(layer_idx, expert_id)
+                return self._get(layer_idx, expert_id, into)
             before = self.bytes_read
-            result = self._get(layer_idx, expert_id)
+            result = self._get(layer_idx, expert_id, into)
             observer(layer_idx, expert_id, self.bytes_read - before)
             return result
 
-    def _get(self, layer_idx: int, expert_id: int) -> dict[str, Any]:
+    def _get(self, layer_idx: int, expert_id: int, into: memoryview | None) -> dict[str, Any]:
         key = (layer_idx, expert_id)
+        entry = self._index[layer_idx][expert_id]
+        if into is not None and (into.ndim != 1 or len(into) != entry["nbytes"] or into.format != "B"
+                                 or not into.c_contiguous or into.readonly or entry["offset"] < 0
+                                 or entry["offset"] + len(into) > self._file_sizes[layer_idx]):
+            raise ValueError(f"invalid staging destination or file extent for cold expert {key}")
         hit = self._cache.get(key)
         if hit is not None:
+            if into is not None:
+                pos = 0
+                for part in entry["parts"]:
+                    data = hit[part["side"]][part["name"]]
+                    end = pos + part["nbytes"]
+                    into[pos:end] = memoryview(data).cast("B")
+                    pos = end
             self._cache.move_to_end(key)
             self.hits += 1
             return hit
 
         self.misses += 1
-        entry = self._index[layer_idx][expert_id]
-        raw = _pread_exact(self._fds[layer_idx], entry["nbytes"], entry["offset"])
+        if into is None:
+            raw = _pread_exact(self._fds[layer_idx], entry["nbytes"], entry["offset"])
+        else:
+            _preadv_exact(self._fds[layer_idx], into, entry["offset"])
+            raw = into
         self.bytes_read += len(raw)
 
         parsed: dict[str, Any] = {"gu_fmt": entry["gu_fmt"], "dn_fmt": entry["dn_fmt"], "gu": {}, "dn": {}}
         pos = 0
-        dtype_map = {"uint8": np.uint8, "int8": np.int8, "int32": np.int32, "uint32": np.uint32,
-                     "float16": np.float16, "float32": np.float32}
         for part in entry["parts"]:
             nb = part["nbytes"]
-            dt = dtype_map[part["dtype"]]
+            dt = _COLD_PART_DTYPES[part["dtype"]]
             arr = np.frombuffer(raw, dtype=dt, count=nb // np.dtype(dt).itemsize, offset=pos).reshape(part["shape"]).copy()
             parsed[part["side"]][part["name"]] = arr
             pos += nb

@@ -864,10 +864,13 @@ class PeriodicModelParityTest(unittest.TestCase):
                 meta["experts"][f"{side}_formats"].setdefault("rtr1p5", {"count": 0})["out_rot"] = False
             path.write_text(json.dumps(meta))
 
-            with patch.dict(os.environ, {"LAMQ_QWEN4_SPLIT_SINGLE_TOKEN": "1"}):
+            with patch.dict(os.environ, {"LAMQ_QWEN4_SPLIT_SINGLE_TOKEN": "1", "LAMQ_QWEN4_COLD_STAGING": "1"}):
                 model = Qwen4CUDAModel(split, device="cuda", router_mode="stock")
             self.addCleanup(model.close)
             moe = model.layers[0].mlp
+            staging = moe.expert_staging
+            self.assertIsNotNone(staging)
+            self.assertIs(staging, model.layers[1].mlp.expert_staging)
             self.assertTrue(moe._split_single_token)
             x = torch.linspace(1., -1., moe.H, device="cuda").bfloat16().view(1, 1, -1)
             for low, high in ((0, 3), (4, 7), (0, 7)):
@@ -884,6 +887,10 @@ class PeriodicModelParityTest(unittest.TestCase):
                         actual = moe(x)
                     self.assertEqual([call.args[0] for call in evaluate.call_args_list], [low, high])
                     self.assertTrue(torch.equal(actual.view(torch.int16), reference.view(torch.int16)))
+                    # Check the T2 path separately using the same fixed route.
+                    with patch.object(moe, "expert_staging", None):
+                        unbatched = moe(x)
+                    self.assertTrue(torch.equal(actual.view(torch.int16), unbatched.view(torch.int16)))
 
             for shape in ((1, 2, moe.H), (2, 1, moe.H)):
                 states = x.expand(shape).contiguous()
@@ -891,6 +898,46 @@ class PeriodicModelParityTest(unittest.TestCase):
                 reference = moe(states)
                 moe._split_single_token = True
                 self.assertTrue(torch.equal(moe(states).view(torch.int16), reference.view(torch.int16)))
+
+            from runtime_cuda.qwen4.expert_staging import ColdExpertStaging
+
+            last_expert = len(moe.gu_slot) - 1
+            last_codes = model.cold_store.get_expert_raw(0, last_expert)["gu"]["codes"].tobytes()
+            # Reuse both slots, including a GPU consumer on a different stream.
+            second = torch.cuda.Stream()
+            outputs = []
+            for expert, stream in zip(range(last_expert - 2, last_expert + 1),
+                                      (torch.cuda.current_stream(), second, second)):
+                raw = model.cold_store.get_expert_raw(0, expert)
+                expected = raw["gu"]["codes"].tobytes()
+                with torch.cuda.stream(stream), staging.batch(0, [expert], moe.H, moe.I) as staged:
+                    outputs.append((staged[expert]["gu"]["codes"].clone(), expected))
+            second.synchronize()
+            for output, expected in outputs:
+                self.assertEqual(output.cpu().numpy().tobytes(), expected)
+
+            with self.assertRaisesRegex(RuntimeError, "aborted"):
+                with staging.batch(0, [last_expert], moe.H, moe.I):
+                    raise RuntimeError("aborted")
+            with staging.batch(0, [last_expert], moe.H, moe.I) as staged:
+                self.assertEqual(staged[last_expert]["gu"]["codes"].cpu().numpy().tobytes(), last_codes)
+
+            small = ColdExpertStaging(model.cold_store, moe.device, slot_bytes=1)
+            with small.batch(0, [last_expert], moe.H, moe.I) as staged:
+                self.assertEqual(staged, {})
+            small.close()
+            with self.assertRaisesRegex(RuntimeError, "closed"), small.batch(0, [last_expert], moe.H, moe.I):
+                self.fail("closed staging accepted work")
+
+            reopened = ColdExpertStaging(model.cold_store, moe.device, slot_bytes=1 << 20)
+            self.addCleanup(reopened.close)
+            with reopened.batch(0, [last_expert], moe.H, moe.I) as staged:
+                self.assertEqual(staged[last_expert]["gu"]["codes"].cpu().numpy().tobytes(), last_codes)
+
+            record, _ = model.cold_store.record_layout(0, last_expert)
+            with patch.dict(record, {"offset": -1}):
+                with self.assertRaisesRegex(ValueError, "file extent"), staging.batch(0, [last_expert], moe.H, moe.I):
+                    self.fail("invalid extent accepted")
 
     def _check_periodic_model(self, v4_layout, mixed=False):
         from runtime_cuda.qwen4 import Qwen4CUDAModel
@@ -1057,6 +1104,31 @@ class PeriodicSplitRouterTest(unittest.TestCase):
         self.assertEqual((store.misses, store.hits, store.cur_bytes, store.bytes_read), (1, 7, size, size))
         store.close()
         self.assertEqual(store.cur_bytes, 0)
+
+    def test_preadv_exact_retries_and_detects_eof(self):
+        from runtime_cuda.qwen4.codec import _preadv_exact
+
+        payload = b"cold expert"
+        start = 10
+        offsets = []
+
+        def partial(fd, buffers, offset):
+            offsets.append(offset)
+            if len(offsets) == 1:
+                raise InterruptedError
+            part = payload[offset - start:offset - start + 3]
+            buffers[0][:len(part)] = part
+            return len(part)
+
+        with patch("runtime_cuda.qwen4.codec.os.preadv", side_effect=partial):
+            buffer = bytearray(len(payload))
+            _preadv_exact(42, memoryview(buffer), start)
+        self.assertEqual(offsets, [10, 10, 13, 16, 19])
+        self.assertEqual(buffer, payload)
+
+        with patch("runtime_cuda.qwen4.codec.os.preadv", return_value=0):
+            with self.assertRaisesRegex(EOFError, "short preadv"):
+                _preadv_exact(42, memoryview(buffer), start)
 
     def _check_models(self, load, array, logits):
         whole = load(self.whole, ple_table=self.table)

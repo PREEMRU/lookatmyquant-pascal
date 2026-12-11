@@ -19,7 +19,7 @@ import os
 import sys
 import time
 import weakref
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -54,6 +54,7 @@ from .codec import (
     unpack_signs_np,
 )
 from .embedding import StreamingEmbedding
+from .expert_staging import ColdExpertStaging
 from .triton_kernels import (
     HAS_TRITON,
     HOST_Q8_RING_CAP,
@@ -564,6 +565,7 @@ class PackedQwen4MoE:
         self.device = device
         self.luts = luts
         self.cold_store = cold_store
+        self.expert_staging: ColdExpertStaging | None = None
         self.is_split = bool(layer_meta.get("is_split", False))
         self._split_single_token = (
             self.is_split and device.type == "cuda"
@@ -723,7 +725,23 @@ class PackedQwen4MoE:
         from ..inkling.rht import rht
         return rht(y.unsqueeze(1), signs, out=True, mask=mask.index_select(0, eids)).squeeze(1)
 
-    def _run_one_expert(self, e: int, x_e: torch.Tensor, xr_gu: torch.Tensor) -> torch.Tensor:
+    def _cold_side_to_device(self, side: str, fmt: str, raw: dict[str, np.ndarray]) -> dict[str, torch.Tensor]:
+        names = ("codes", "block_scales", "outer", "s_blk") if fmt == "nvfp4r" else ("codes", "scales")
+        tensors = {name: torch.from_numpy(raw[name]).to(self.device) for name in names}
+        if fmt != "nvfp4r":
+            if side == "dn":
+                signs = unpack_signs_np(raw["s_in_bits"], self.I)
+                tensors["s_in"] = torch.from_numpy(signs).to(device=self.device, dtype=torch.float32)
+            width = 2 * self.I if side == "gu" else self.H
+            signs = self._output_signs(side, fmt, raw.get("s_out_bits"), width)
+            if signs is not None:
+                tensors["s_out"] = signs
+        return tensors
+
+    def _run_one_expert(
+        self, e: int, x_e: torch.Tensor, xr_gu: torch.Tensor,
+        staged: dict[str, dict[str, torch.Tensor]] | None = None,
+    ) -> torch.Tensor:
         gf = ID_TO_FMT[int(self.gu_fmt[e])]
         df = ID_TO_FMT[int(self.dn_fmt[e])]
         g_sl = int(self.gu_slot[e])
@@ -754,42 +772,33 @@ class PackedQwen4MoE:
                 s_in=ds["s_in"][d_sl], s_out=ds["s_out"][d_sl] if "s_out" in ds else None,
             )
 
-        assert self.cold_store is not None
-        raw = self.cold_store.get_expert_raw(self.layer_idx, e)
-        gu_d, dn_d = raw["gu"], raw["dn"]
+        if staged is None:
+            assert self.cold_store is not None
+            raw = self.cold_store.get_expert_raw(self.layer_idx, e)
+            gu = self._cold_side_to_device("gu", gf, raw["gu"])
+        else:
+            gu = staged["gu"]
         if gf == "nvfp4r":
             gu_out = _packed_matvec_or_matmul(
-                x_e, "nvfp4r",
-                torch.from_numpy(gu_d["codes"]).to(self.device), None, None, 2 * self.I, self.H,
-                block_scales=torch.from_numpy(gu_d["block_scales"]).to(self.device),
-                outer=torch.from_numpy(gu_d["outer"]).to(self.device),
-                s_blk=torch.from_numpy(gu_d["s_blk"]).to(self.device),
+                x_e, gf, gu["codes"], None, None, 2 * self.I, self.H,
+                block_scales=gu["block_scales"], outer=gu["outer"], s_blk=gu["s_blk"],
             )
         else:
-            c_t = torch.from_numpy(gu_d["codes"]).to(self.device)
-            s_t = torch.from_numpy(gu_d["scales"]).to(self.device)
-            so_t = self._output_signs("gu", gf, gu_d.get("s_out_bits"), 2 * self.I)
             gu_out = _packed_matvec_or_matmul(
-                xr_gu, gf, c_t, s_t, self.gu_luts[gf], 2 * self.I, self.H,
-                s_out=so_t, pre_rotated=True,
+                xr_gu, gf, gu["codes"], gu["scales"], self.gu_luts[gf], 2 * self.I, self.H,
+                s_out=gu.get("s_out") if gf not in self._disabled_out_rot["gu"] else None, pre_rotated=True,
             ).to(x_e.dtype)
         gate, up = gu_out.chunk(2, dim=-1)
         mid = F.silu(gate) * up
+        dn = staged["dn"] if staged is not None else self._cold_side_to_device("dn", df, raw["dn"])
         if df == "nvfp4r":
             return _packed_matvec_or_matmul(
-                mid, "nvfp4r",
-                torch.from_numpy(dn_d["codes"]).to(self.device), None, None, self.H, self.I,
-                block_scales=torch.from_numpy(dn_d["block_scales"]).to(self.device),
-                outer=torch.from_numpy(dn_d["outer"]).to(self.device),
-                s_blk=torch.from_numpy(dn_d["s_blk"]).to(self.device),
+                mid, df, dn["codes"], None, None, self.H, self.I,
+                block_scales=dn["block_scales"], outer=dn["outer"], s_blk=dn["s_blk"],
             )
         return _packed_matvec_or_matmul(
-            mid, df,
-            torch.from_numpy(dn_d["codes"]).to(self.device),
-            torch.from_numpy(dn_d["scales"]).to(self.device),
-            self.dn_luts[df], self.H, self.I,
-            s_in=torch.from_numpy(unpack_signs_np(dn_d["s_in_bits"], self.I)).to(device=self.device, dtype=torch.float32),
-            s_out=self._output_signs("dn", df, dn_d.get("s_out_bits"), self.H),
+            mid, df, dn["codes"], dn["scales"], self.dn_luts[df], self.H, self.I,
+            s_in=dn["s_in"], s_out=dn.get("s_out") if df not in self._disabled_out_rot["dn"] else None,
         )
 
     def __call__(self, hidden_states: torch.Tensor) -> torch.Tensor:
@@ -855,9 +864,15 @@ class PackedQwen4MoE:
         if self._split_single_token and B == T == 1 and x.dtype == torch.bfloat16 and x.is_contiguous():
             # Match the reference expert order and round each weighted contribution before adding.
             weights = topk_w[0]
-            for slot, expert in sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1]):
-                y_e = self._run_one_expert(expert, x, xr_all)
-                out.add_((y_e * weights[slot:slot + 1]).to(out.dtype))
+            routes = sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1])
+            lease = nullcontext({})
+            if self.expert_staging is not None:
+                cold = [expert for _, expert in routes if self.gu_slot[expert] < 0]
+                lease = self.expert_staging.batch(self.layer_idx, cold, self.H, self.I)
+            with lease as staged:
+                for slot, expert in routes:
+                    y_e = self._run_one_expert(expert, x, xr_all, staged.get(expert))
+                    out.add_((y_e * weights[slot:slot + 1]).to(out.dtype))
             return (out + sh).reshape(B, T, H)
 
         idx_cpu = idx_cpu.numpy()
@@ -1741,6 +1756,12 @@ class Qwen4CUDAModel:
                     ple_reader=self.ple_reader, cold_store=self.cold_store,
                 ))
                 del lt
+            if (self.cold_store is not None and os.environ.get("LAMQ_QWEN4_COLD_STAGING") == "1"
+                    and any(layer.mlp._split_single_token for layer in self.layers)):
+                staging = ColdExpertStaging(self.cold_store, self.device)
+                opened.callback(staging.close)
+                for layer in self.layers:
+                    layer.mlp.expert_staging = staging
             # Unsupported expert layouts select routes on the CPU, including in whole-RAM packs.
             self._graph_safe_experts = all(layer.mlp._fast_moe for layer in self.layers)
 
