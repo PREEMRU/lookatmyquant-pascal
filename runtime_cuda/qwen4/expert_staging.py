@@ -10,7 +10,7 @@ from threading import Lock
 import numpy as np
 import torch
 
-from .codec import _COLD_PART_DTYPES, ColdExpertBlobStore, unpack_signs_np
+from .codec import _COLD_PART_DTYPES, ColdExpertBlobStore, rtr_wpr, unpack_signs_np
 
 
 _TORCH_DTYPES = {
@@ -19,6 +19,7 @@ _TORCH_DTYPES = {
 }
 _SLOT_BYTES = 16 << 20
 _VRAM_HEADROOM = 1 << 30
+GROUPED_STAGED_FORMATS = frozenset(("rtr3", "rtr4"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,7 @@ class _Record:
     expert: int
     start: int
     size: int
+    formats: tuple[str, str]
     parts: tuple[_Part, ...]
     signs: tuple[_Part, ...]
     end: int
@@ -52,6 +54,16 @@ class _Slot:
     copied: torch.cuda.Event
     consumed: torch.cuda.Event
     stream: torch.cuda.Stream | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StagedProjection:
+    side: str
+    fmt: str
+    experts: list[int]
+    codes: torch.Tensor
+    scales: torch.Tensor
+    offsets: torch.Tensor
 
 
 class ColdExpertStaging:
@@ -101,7 +113,49 @@ class ColdExpertStaging:
             pos += nb
         if pos != end:
             return None  # The reference reader also accepts records with trailing padding.
-        return _Record(expert, start, size, tuple(parts), tuple(signs), max(end, sign_pos))
+        return _Record(expert, start, size, (layout["gu_fmt"], layout["dn_fmt"]),
+                       tuple(parts), tuple(signs), max(end, sign_pos))
+
+    @staticmethod
+    def _pack_projection_offsets(slot, rows, staged, hidden, inner, end, projections) -> int:
+        groups = {}
+        eligible = 0
+        for row in rows:
+            if not all(fmt in GROUPED_STAGED_FORMATS for fmt in row.formats):
+                continue
+            row_parts = []
+            for side, fmt, m, n in zip(("gu", "dn"), row.formats, (2 * inner, hidden), (hidden, inner)):
+                data = staged[row.expert][side]
+                codes, scales = data["codes"], data["scales"]
+                if (codes.dtype not in (torch.int32, torch.uint32, torch.uint8)
+                        or scales.dtype not in (torch.float16, torch.float32)
+                        or codes.nbytes != m * rtr_wpr(n, fmt) * 4 or scales.numel() != m):
+                    break
+                code_dtype = torch.int32 if codes.dtype == torch.uint8 else codes.dtype
+                code_offset = codes.storage_offset() * codes.element_size() // 4
+                row_parts.append(((side, fmt, code_dtype, scales.dtype), code_offset, scales.storage_offset()))
+            if len(row_parts) != 2:
+                continue
+            eligible += 1
+            for key, code_offset, scale_offset in row_parts:
+                groups.setdefault(key, []).append((row.expert, code_offset, scale_offset))
+        if eligible < 2:
+            return end
+
+        start = (end + 3) & ~3
+        if start + eligible * 16 > len(slot.host):
+            return end  # The per-expert staged projections can still use the slab.
+        for (side, fmt, code_dtype, scale_dtype), members in groups.items():
+            experts, codes, scales = zip(*members)
+            n = len(members)
+            host_offsets = np.frombuffer(slot.host, dtype=np.int32, count=2 * n, offset=start).reshape(2, n)
+            host_offsets[0] = codes
+            host_offsets[1] = scales
+            device_offsets = slot.device.narrow(0, start, 8 * n).view(torch.int32).reshape(2, n)
+            projections.append(StagedProjection(side, fmt, list(experts), slot.device.view(code_dtype),
+                                                slot.device.view(scale_dtype), device_offsets))
+            start += 8 * n
+        return start
 
     def _allocate(self) -> bool:
         if self._slots:
@@ -123,7 +177,10 @@ class ColdExpertStaging:
         return True
 
     @contextmanager
-    def batch(self, layer: int, experts: list[int], hidden: int, inner: int):
+    def batch(
+        self, layer: int, experts: list[int], hidden: int, inner: int, *,
+        projections: list[StagedProjection] | None = None,
+    ):
         """Yield per-expert CUDA views valid until this lease exits, or an empty mapping for fallback."""
         with self._lock:
             if self._closed:
@@ -166,6 +223,8 @@ class ColdExpertStaging:
                     expert_tensors[part.side][part.name] = part.view(slot.device)
                 staged[row.expert] = expert_tensors
 
+            if projections is not None:
+                end = self._pack_projection_offsets(slot, rows, staged, hidden, inner, end, projections)
             slot.device[:end].copy_(slot.pinned[:end], non_blocking=True)
             slot.copied.record(stream)
             slot.stream = stream

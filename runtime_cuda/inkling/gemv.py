@@ -428,6 +428,24 @@ def _packed_gemv_kernel(
 
 
 @triton.jit
+def _packed_arena_gemv_kernel(
+    X, C, S, TAB, Y, OFFSETS,
+    M, N, x_div, stride_x, stride_y, offset_stride,
+    LM: tl.constexpr, KSEQ: tl.constexpr, G: tl.constexpr, LOGK: tl.constexpr, HASH: tl.constexpr,
+    CH: tl.constexpr, NW: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_C: tl.constexpr, SW: tl.constexpr,
+):
+    slot = tl.program_id(0)
+    rows = tl.program_id(1) * BLOCK_M + tl.arange(0, BLOCK_M)
+    code = C + tl.load(OFFSETS + slot).to(tl.int64)
+    scales = S + tl.load(OFFSETS + offset_stride + slot).to(tl.int64)
+    xrow = X + (slot // x_div).to(tl.int64) * stride_x
+    _gemv_body_mt(
+        xrow, 0, code, scales, TAB, Y + slot.to(tl.int64) * stride_y, 0, 0, rows, rows < M,
+        M, N, 0, N // CH, 1, LM, KSEQ, G, LOGK, HASH, CH, NW, BLOCK_M, BLOCK_C, SW,
+    )
+
+
+@triton.jit
 def _pack_moe_groups_kernel(EIDS, G_EID, G_SLOTS, S):
     """Packs `S <= 64` expert slots into unique-expert groups of up to 4 slots each (1-block, L1-resident, graph-safe)."""
     n_g = 0
@@ -680,6 +698,24 @@ def packed_gemv(
             m, n, x_div, x.stride(0), y.stride(0),
             LM=lm, KSEQ=steps, G=g, LOGK=logk, HASH=hm, SW=sw,
             CH=CH, NW=nw, BLOCK_M=BLOCK_M, BLOCK_C=BLOCK_C, ZERO_SKIPPED=zero_skipped, num_warps=num_warps, num_stages=num_stages,
+        )
+    return y
+
+
+def packed_arena_gemv(
+    x: torch.Tensor, codes: torch.Tensor, scales: torch.Tensor, offsets: torch.Tensor, fmt: str,
+    m: int, n: int, table: torch.Tensor, x_div: int = 1,
+) -> torch.Tensor:
+    """Project rows indexed by separate code and scale offsets inside a staged device slab."""
+    lm, steps, g, logk, hm, ch, nw, sw, table = _kernel_spec(fmt, table, n)
+    bm, bc, warps, stages = tuning_for(x.device).gemv_cfg("single:rt")
+    slots = offsets.shape[1]
+    y = torch.empty((slots, m), dtype=torch.float32, device=x.device)
+    with torch.cuda.device(x.device):
+        _packed_arena_gemv_kernel[(slots, triton.cdiv(m, bm))](
+            x, codes, scales, table, y, offsets, m, n, x_div, x.stride(0), y.stride(0), offsets.stride(0),
+            LM=lm, KSEQ=steps, G=g, LOGK=logk, HASH=hm, CH=ch, NW=nw, BLOCK_M=bm, BLOCK_C=bc, SW=sw,
+            num_warps=warps, num_stages=stages,
         )
     return y
 

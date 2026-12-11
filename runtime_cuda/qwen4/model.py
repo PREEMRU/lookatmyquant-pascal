@@ -54,7 +54,7 @@ from .codec import (
     unpack_signs_np,
 )
 from .embedding import StreamingEmbedding
-from .expert_staging import ColdExpertStaging
+from .expert_staging import GROUPED_STAGED_FORMATS, ColdExpertStaging, StagedProjection
 from .triton_kernels import (
     HAS_TRITON,
     HOST_Q8_RING_CAP,
@@ -683,6 +683,10 @@ class PackedQwen4MoE:
         self.H = int(em["hidden_size"])
         self.I = int(em["intermediate_size"])
         self.E = int(len(self.gu_fmt))
+        self._grouped_cold = (
+            self._split_single_token and os.environ.get("LAMQ_QWEN4_GROUPED_COLD") == "1"
+            and all(_can_use_dense_stage(fmt, n, device) for fmt in GROUPED_STAGED_FORMATS for n in (self.H, self.I))
+        )
 
         for side, slabs, fmt_ids, slots, width in (
             ("gu", self.gu_slabs, self.gu_fmt, self.gu_slot, 2 * self.I),
@@ -736,6 +740,44 @@ class PackedQwen4MoE:
             gate, up = row.chunk(2, dim=-1)
             mid.append(F.silu(gate) * up)
         return dict(zip(experts, dn_side(experts, mid, trellis_ids=ids)))
+
+    def _run_staged_group(
+        self, projections: list[StagedProjection], staged: dict[int, dict[str, dict[str, torch.Tensor]]],
+        x: torch.Tensor, rotated: torch.Tensor,
+    ) -> dict[int, torch.Tensor]:
+        from ..inkling.gemv import packed_arena_gemv
+
+        def finish(y: torch.Tensor, projection: StagedProjection, row: int, expert: int) -> torch.Tensor:
+            result = y[row:row + 1]
+            signs = staged[expert][projection.side].get("s_out")
+            if signs is not None and projection.fmt not in self._disabled_out_rot[projection.side]:
+                result = _fast_rht_out(result, signs)
+            return result
+
+        mid, outputs = {}, {}
+        for projection in projections:
+            if projection.side != "gu":
+                continue
+            y = packed_arena_gemv(
+                rotated, projection.codes, projection.scales, projection.offsets, projection.fmt,
+                2 * self.I, self.H, self.gu_luts[projection.fmt], x_div=len(projection.experts),
+            )
+            for row, expert in enumerate(projection.experts):
+                gu = finish(y, projection, row, expert).to(x.dtype)
+                gate, up = gu.chunk(2, dim=-1)
+                mid[expert] = F.silu(gate) * up
+        for projection in projections:
+            if projection.side != "dn":
+                continue
+            rows = [_fast_rht_in(mid[e], staged[e]["dn"]["s_in"]) for e in projection.experts]
+            inputs = torch.cat(rows) if len(rows) > 1 else rows[0]
+            y = packed_arena_gemv(
+                inputs, projection.codes, projection.scales, projection.offsets, projection.fmt,
+                self.H, self.I, self.dn_luts[projection.fmt],
+            )
+            for row, expert in enumerate(projection.experts):
+                outputs[expert] = finish(y, projection, row, expert).to(mid[expert].dtype)
+        return outputs
 
     def _output_signs(self, side: str, fmt: str, bits: torch.Tensor | np.ndarray | None, width: int) -> torch.Tensor | None:
         # Cold-only formats can be absent from split metadata. Their payload decides the default.
@@ -960,11 +1002,14 @@ class PackedQwen4MoE:
             routes = sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1])
             # Enqueue resident work before the host prepares cold records.
             grouped = self._run_hot_group(routes, x, xr_all)
+            projections = [] if self._grouped_cold else None
             lease = nullcontext({})
             if self.expert_staging is not None:
                 cold = [expert for _, expert in routes if self.gu_slot[expert] < 0]
-                lease = self.expert_staging.batch(self.layer_idx, cold, self.H, self.I)
+                lease = self.expert_staging.batch(self.layer_idx, cold, self.H, self.I, projections=projections)
             with lease as staged:
+                if projections:
+                    grouped.update(self._run_staged_group(projections, staged, x, xr_all))
                 for slot, expert in routes:
                     y_e = grouped.get(expert)
                     if y_e is None:

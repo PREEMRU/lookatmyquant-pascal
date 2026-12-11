@@ -849,6 +849,50 @@ class PeriodicModelParityTest(unittest.TestCase):
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
     @torch.inference_mode()
+    def test_pascal_grouped_staged_experts_match_individual(self):
+        from runtime_cuda.qwen4 import Qwen4CUDAModel
+        from runtime_cuda.qwen4.model import _fast_rht_in
+
+        if torch.cuda.get_device_capability() != (6, 1):
+            self.skipTest("T4b is specific to SM 6.1")
+        with tempfile.TemporaryDirectory() as tmp:
+            formats = ("rtr4", "nvfp4r", "rtr3", "rtr3", "rtr3", "rtr4", "nvfp4r", "rtr3")
+            _, split, _ = _make_mini_qwen4_fixture(Path(tmp), periodic=True, expert_formats=formats)
+            path = split / "layer_00_meta.json"
+            meta = json.loads(path.read_text())
+            for side in ("gu", "dn"):
+                meta["experts"][f"{side}_formats"]["rtr3"]["out_rot"] = False
+            path.write_text(json.dumps(meta))
+            flags = {"LAMQ_QWEN4_SPLIT_SINGLE_TOKEN": "1", "LAMQ_QWEN4_GROUPED_COLD": "1",
+                     "LAMQ_QWEN4_GROUPED_HOT": "0", "LAMQ_QWEN4_COLD_STAGING": "1"}
+            with patch.dict(os.environ, flags):
+                model = Qwen4CUDAModel(split, device="cuda", router_mode="stock")
+            self.addCleanup(model.close)
+            moe = model.layers[0].mlp
+            self.assertTrue(moe._grouped_cold)
+            self.assertIsNotNone(moe.expert_staging)
+            x = torch.linspace(1., -1., moe.H, device=moe.device).bfloat16().view(1, -1)
+            rotated = _fast_rht_in(x, moe.gu_s_in)
+            projections = []
+            with moe.expert_staging.batch(0, [4, 5, 6, 7], moe.H, moe.I, projections=projections) as staged:
+                self.assertEqual(len(projections), 4)
+                self.assertEqual(set(staged), {4, 5, 6, 7})
+                grouped = moe._run_staged_group(projections, staged, x, rotated)
+                self.assertEqual(set(grouped), {4, 5, 7})
+                for e, result in grouped.items():
+                    ref = moe._run_one_expert(e, x, rotated, staged[e])
+                    self.assertTrue(torch.equal(result.view(torch.int16), ref.view(torch.int16)))
+            for low, high in ((4, 5), (4, 7), (4, 6), (0, 5)):
+                with self.subTest(experts=(low, high)):
+                    moe.router_w.zero_()
+                    moe.router_w[low, 0] = 1.
+                    moe.router_w[high, 0] = 2.
+                    with patch.object(moe, "_grouped_cold", False):
+                        ref = moe(x[None])
+                    self.assertTrue(torch.equal(moe(x[None]).view(torch.int16), ref.view(torch.int16)))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+    @torch.inference_mode()
     def test_pascal_grouped_hot_experts_match_individual(self):
         from runtime_cuda.qwen4 import Qwen4CUDAModel
         from runtime_cuda.qwen4.model import _fast_rht_in
@@ -905,7 +949,7 @@ class PeriodicModelParityTest(unittest.TestCase):
             path.write_text(json.dumps(meta))
 
             with patch.dict(os.environ, {"LAMQ_QWEN4_SPLIT_SINGLE_TOKEN": "1", "LAMQ_QWEN4_COLD_STAGING": "1",
-                                         "LAMQ_QWEN4_GROUPED_HOT": "0"}):
+                                         "LAMQ_QWEN4_GROUPED_HOT": "0", "LAMQ_QWEN4_GROUPED_COLD": "0"}):
                 model = Qwen4CUDAModel(split, device="cuda", router_mode="stock")
             self.addCleanup(model.close)
             moe = model.layers[0].mlp
