@@ -312,6 +312,40 @@ model=work/models/qwen4-5.3-13.5gb
 - На дополнительном запросе 2,183 → 2,265 т/с (+3,77%), p95 502 → 485 мс. TTFT на основном 14,66 → 14,87 с, на дополнительном 13,24 → 13,11 с. RSS около 5,95 ГиБ, reserved VRAM 5,19 ГиБ, swap 0. Суммарные чтения с prefill на основном 2,384 → 2,390 ГиБ.
 - Выбран D, включается `LAMQ_QWEN4_EARLY_ROUTE=1` поверх T5a. Для отката убрать флаг. Из папки чата активировать окружение и флаги T2–T5a, запустить `work/.venv/bin/python -u work/optimization-profile/t5b_layers.py work/models/qwen4-5.3-13.5gb` с флагом T5b, затем существующие CPU/GPU suites. Полная серия — `work/.venv/bin/python -u work/optimization-profile/t5b_eval.py work/models/qwen4-5.3-13.5gb`, отдельная трасса с `--trace-dir work/optimization-profile/t5b-traces`.
 
-- В трассе одного decode-токена все 40 переносов router IDs по 64 байта перешли с pageable на pinned буфер и в отдельный CUDA stream. H2D-вызовов стало 43 вместо 59, `cudaStreamSynchronize` — 5 вместо 61, `cudaEventSynchronize` — 80 вместо 40.
+- В трассе одного decode-токена все 40 переносов router IDs по 64 байта перешли с pageable на pinned буфер и в отдельный CUDA stream. H2D-вызовов стало 43 вместо 59, `cudaStreamSynchronize` — 5 вместо 61, `cudaEventSynchronize` — 80 вместо 40. Вариант D перекрыл 28 из 40 D2H с CUDA-ядрами (в A перекрытий 0).
+
+## Контрольная точка T6
+
+- `LAMQ_QWEN4_GPU_EXPERT_CACHE_MB=512` поверх T5b включает модельный LRU из исходных packed-записей и уже подготовленных знаков RHT в VRAM. При частичных попаданиях один H2D переносит только промахи и смещения для grouped GEMV. Попадания копируются внутри VRAM в тот же staging slab. События CUDA защищают записи между потоками, попадания копируются до возможного eviction, слоты возвращаются после чтения. Недостаток памяти при выделении кеша оставляет обычный staging. Значение по умолчанию и откат — 0.
+- На GTX 1070 на 124 реальных записях всех 40 слоёв проверены все поля, expanded signs, четыре пары RTR3/RTR4 и границы файлов. На втором чтении 124 попадания GPU и ни одного дополнительного чтения expert blob. Синтетический тест проверяет побайтово eviction и чтение в двух CUDA streams в пределах бюджета. CPU suite 24 passed, 23 skipped, 61 subtests passed. GPU suite 64 passed, 16 skipped, 245 subtests passed.
+- A = T5b, B/C/D = 512/768/1024 МиБ. Основной запрос A/B/C/D/C/B/A, затем D/A на дополнительном. Использованы T2–T5b, stock, BF16 KV, greedy, prefill chunk 16, естественный файловый кеш. Точные 24 и 20 контрольных ID совпали.
+
+| Кеш экспертов | Основной, т/с | p95, мс | Доля холодных байтов из VRAM | Decode SSD, МиБ | VRAM всего, МиБ |
+|---|---:|---:|---:|---:|---:|
+| 0 МиБ | 2,341 | 452 | 0% | 441 | 5 939 |
+| 512 МиБ | 2,669 | 401 | 59,1% | 408 | 6 452 |
+| 768 МиБ | 2,708 | 389 | 67,1% | 413 | 6 708 |
+| 1 024 МиБ | 2,734 | 393 | 70,5% | 434 | 6 964 |
+
+- На 1 024 МиБ дополнительный запрос дал 2,685 против 2,308 т/с, совпавшие токены и 69,9% попаданий по байтам. Выбран начальный opt-in бюджет 512 МиБ. На основном запросе он даёт +14,0% и оставляет около 1,6 ГиБ доступной VRAM при текущей нагрузке рабочего стола. 768 и 1 024 МиБ на этом запросе добавили лишь 1,5% и 2,4% к 512 МиБ. Длинные контексты и крайние пики при занятой другими процессами карте требуют отдельного замера.
+- Повторы ABBA на двух дополнительных запросах дали 2,302 → 2,640 т/с (+14,7%, 20 токенов) и 2,318 → 2,659 т/с (+14,7%, 24 токена). Все ID совпали в каждом повторе. Кеш принял 58,3% и 57,8% холодных байтов. Все выбранные холодные эксперты уже лежали в VRAM у 8,9% и 10,4% слоёв decode. P95 479 → 436 и 445 → 396 мс. TTFT 12,58 → 12,70 и 14,45 → 14,33 с. RSS 5,95–5,98 ГиБ, reserved VRAM 5,72–5,73 ГиБ, swap 0. Физические decode-чтения 493 → 489 МиБ и 509 → 486 МиБ.
+- Сырые байты холодных записей считаются отдельно от выравнивания, expanded signs, управляющих H2D и остального трафика. Физические чтения из `/proc/self/io` зависят от файлового кеша. Например, на дополнительном запросе 1 024 МиБ VRAM-кеша дали 508 против 502 МиБ чтений в decode. Рост SSD I/O из сравнения 1,2% при близком естественном состоянии кеша.
+- Команды из корня чата после `source work/optimization-profile/env.sh` и включения флагов T2–T5b. Проверка реальных байтов — `work/.venv/bin/python -u work/optimization-profile/t6_layouts.py work/models/qwen4-5.3-13.5gb`. Серия — `work/.venv/bin/python -u work/optimization-profile/t6_eval.py work/models/qwen4-5.3-13.5gb`. Проверка 512 МиБ на двух дополнительных запросах — тем же скриптом с аргументами `--order '' --candidate B --holdout-labels ABBA --third --layer-hits`. Логи `t6-layouts.log`, `t6-ab.log`, `t6-confirm.log`.
+
+- Для интерактивного запуска из корня чата на проверенном профиле:
+
+```bash
+source work/optimization-profile/env.sh
+LAMQ_QWEN4_SPLIT_SINGLE_TOKEN=1 LAMQ_QWEN4_COLD_STAGING=1 \
+LAMQ_QWEN4_GROUPED_HOT=1 LAMQ_QWEN4_GROUPED_COLD=1 \
+LAMQ_QWEN4_BATCH_EXPERT_TRANSFORMS=1 LAMQ_QWEN4_FUSED_EXPERT_REDUCE=1 \
+LAMQ_QWEN4_RAW_EXPERT_CACHE=1 LAMQ_QWEN4_COLD_CACHE_MB=0 \
+LAMQ_QWEN4_EARLY_ROUTE=1 LAMQ_QWEN4_GPU_EXPERT_CACHE_MB=512 \
+work/.venv/bin/lamq chat work/models/qwen4-5.3-13.5gb \
+  --device cuda --router-mode stock --global-kv bf16 --temp 0 \
+  --prefill-chunk 16 --max-tokens 512 --stats
+```
+
+- Следующая проверка — T9a.1. При текущей медиане 2,659 т/с шаг занимает около 376 мс. До 3 т/с остаётся около 43 мс на токен. Проверить верхнюю оценку throughput при T=2/3 на идентичных известных токенах перед реализацией proposer.
 
 [Полная архитектура](OPTIMIZATION_PLAN.md)

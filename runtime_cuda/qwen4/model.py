@@ -2001,7 +2001,10 @@ class Qwen4CUDAModel:
                     if budget_mb < 0:
                         raise ValueError("LAMQ_QWEN4_COLD_CACHE_MB must be non-negative")
                     self.cold_store.max_cache_bytes = budget_mb * 1024 * 1024
-                staging = ColdExpertStaging(self.cold_store, self.device)
+                gpu_cache_mb = int(os.environ.get("LAMQ_QWEN4_GPU_EXPERT_CACHE_MB", "0"))
+                if gpu_cache_mb < 0:
+                    raise ValueError("LAMQ_QWEN4_GPU_EXPERT_CACHE_MB must be non-negative")
+                staging = ColdExpertStaging(self.cold_store, self.device, gpu_cache_bytes=gpu_cache_mb * 1024 * 1024)
                 opened.callback(staging.close)
                 for layer in self.layers:
                     layer.mlp.expert_staging = staging

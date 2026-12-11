@@ -1287,6 +1287,48 @@ class PeriodicSplitRouterTest(unittest.TestCase):
         self.assertEqual(spans[last], last_bytes)
         self.assertEqual((direct.hits, direct.misses, direct.cur_bytes), (0, 1, 0))
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+    @torch.inference_mode()
+    def test_gpu_expert_cache_hit_survives_eviction_during_same_batch(self):
+        from runtime_cuda.qwen4.codec import ColdExpertBlobStore
+        from runtime_cuda.qwen4.expert_staging import ColdExpertStaging
+
+        meta = json.loads((self.split / "layer_00_meta.json").read_text())
+        model_experts = meta["experts"]
+        first, second = sorted(map(int, model_experts["cold_index"]))[:2]
+        width, inner = model_experts["hidden_size"], model_experts["intermediate_size"]
+        store = ColdExpertBlobStore(self.split, [meta], max_cache_bytes=0, raw_records=True)
+        reference = ColdExpertBlobStore(self.split, [meta], max_cache_bytes=0)
+        self.addCleanup(store.close)
+        self.addCleanup(reference.close)
+        device = torch.device("cuda")
+        probe = ColdExpertStaging(store, device, slot_bytes=1 << 20)
+        rows = [probe._plan(0, e, 256, width, inner) for e in (first, second)]
+        self.assertTrue(all(row is not None for row in rows))
+        budget = max((row.end - row.start + 255) & ~255 for row in rows)
+        stager = ColdExpertStaging(store, device, slot_bytes=1 << 20, gpu_cache_bytes=budget)
+        self.addCleanup(stager.close)
+        with stager.batch(0, [first], width, inner):
+            pass
+        other = torch.cuda.Stream(device=device)
+        with torch.cuda.stream(other):
+            with stager.batch(0, [second, first], width, inner) as batch:
+                readback = {e: batch[e]["gu"]["codes"].clone() for e in (first, second)}
+        other.synchronize()
+        for e, value in readback.items():
+            raw = reference.get_expert_raw(0, e)
+            self.assertEqual(value.cpu().numpy().tobytes(), raw["gu"]["codes"].tobytes())
+        with stager.batch(0, [second], width, inner):
+            pass
+        self.assertEqual(store.misses, 2)
+        self.assertEqual(stager.device_cache.hits, 2)
+        self.assertLessEqual(stager.device_cache.used, budget)
+        with stager.batch(0, [first], width, inner) as batch:
+            reloaded = batch[first]["gu"]["codes"].cpu().numpy()
+        expected = reference.get_expert_raw(0, first)["gu"]["codes"]
+        self.assertEqual(reloaded.tobytes(), expected.tobytes())
+        self.assertEqual(store.misses, 3)
+
     def test_preadv_exact_retries_and_detects_eof(self):
         from runtime_cuda.qwen4.codec import _preadv_exact
 

@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from .codec import _COLD_PART_DTYPES, ColdExpertBlobStore, rtr_wpr, unpack_signs_np
+from .expert_cache import PackedExpertCache
 
 
 _TORCH_DTYPES = {
@@ -69,10 +70,13 @@ class StagedProjection:
 class ColdExpertStaging:
     """Two model-wide slots; a lease spans upload and all dependent kernels."""
 
-    def __init__(self, store: ColdExpertBlobStore, device: torch.device, slot_bytes: int = _SLOT_BYTES):
+    def __init__(
+        self, store: ColdExpertBlobStore, device: torch.device, slot_bytes: int = _SLOT_BYTES, *, gpu_cache_bytes: int = 0,
+    ):
         self.store = store
         self.device = device
         self.slot_bytes = slot_bytes
+        self.device_cache = PackedExpertCache(device, gpu_cache_bytes, _VRAM_HEADROOM) if gpu_cache_bytes > 0 else None
         self._lock = Lock()
         self._slots: list[_Slot] = []
         self._next_slot = 0
@@ -117,7 +121,7 @@ class ColdExpertStaging:
                        tuple(parts), tuple(signs), max(end, sign_pos))
 
     @staticmethod
-    def _pack_projection_offsets(slot, rows, staged, hidden, inner, end, projections) -> int:
+    def _pack_projection_offsets(slot, rows, staged, hidden, inner, end, projections, *, limit) -> int:
         groups = {}
         eligible = 0
         for row in rows:
@@ -143,7 +147,7 @@ class ColdExpertStaging:
             return end
 
         start = (end + 3) & ~3
-        if start + eligible * 16 > len(slot.host):
+        if start + eligible * 16 > limit:
             return end  # The per-expert staged projections can still use the slab.
         for (side, fmt, code_dtype, scale_dtype), members in groups.items():
             experts, codes, scales = zip(*members)
@@ -189,8 +193,21 @@ class ColdExpertStaging:
                 yield {}
                 return
 
+            cached = {}
+            cache = self.device_cache
+            if cache is not None and self._allocate() and cache.ensure_allocated():
+                for expert in experts:
+                    record, _ = self.store.record_layout(layer, expert)
+                    existing = cache.lookup((layer, expert), record["nbytes"])
+                    if existing is not None:
+                        cached[expert] = existing
+                # Put CPU misses at the front for one H2D transfer. Views of hits follow.
+                experts = [e for e in experts if e not in cached] + list(cached)
+            else:
+                cache = None
+
             rows = []
-            end = 0
+            end = 256 if cache is not None else 0  # Reserve space for the grouped projection offsets.
             for expert in experts:
                 row = self._plan(layer, expert, end, hidden, inner)
                 if row is None or row.end > self.slot_bytes:
@@ -212,33 +229,61 @@ class ColdExpertStaging:
                     stream.wait_event(slot.consumed)
 
             staged = {}
+            upload_end = 0
             for row in rows:
-                dest = slot.host[row.start:row.start + row.size]
-                if self.store.raw_records:
-                    self.store.read_expert_into(layer, row.expert, dest)
-                    raw = {"gu": {}, "dn": {}}
-                else:
-                    raw = self.store.get_expert_raw(layer, row.expert, into=dest)
+                hit = row.expert in cached
+                raw = None
+                if not hit:
+                    dest = slot.host[row.start:row.start + row.size]
+                    if self.store.raw_records:
+                        self.store.read_expert_into(layer, row.expert, dest)
+                    else:
+                        raw = self.store.get_expert_raw(layer, row.expert, into=dest)
+                    upload_end = row.end
                 expert_tensors = {"gu": {}, "dn": {}}
                 for part in row.parts:
                     expert_tensors[part.side][part.name] = part.view(slot.device)
-                    if self.store.raw_records and part.name in ("s_in_bits", "s_out_bits"):
-                        raw[part.side][part.name] = np.frombuffer(slot.host, dtype=np.uint8,
-                                                               count=part.size, offset=part.offset)
+                if not hit:
+                    bit_parts = ({(part.side, part.name): part for part in row.parts
+                                  if part.name in ("s_in_bits", "s_out_bits")} if raw is None else None)
+                    for part in row.signs:
+                        bit_name = part.name + "_bits"
+                        if raw is None:
+                            source = bit_parts[part.side, bit_name]
+                            packed = np.frombuffer(slot.host, dtype=np.uint8, count=source.size, offset=source.offset)
+                        else:
+                            packed = raw[part.side][bit_name]
+                        expanded = np.frombuffer(slot.host, dtype=np.float32, count=part.shape[0], offset=part.offset)
+                        expanded[:] = unpack_signs_np(packed, part.shape[0])
                 for part in row.signs:
-                    expanded = np.frombuffer(slot.host, dtype=np.float32, count=part.shape[0], offset=part.offset)
-                    expanded[:] = unpack_signs_np(raw[part.side][part.name + "_bits"], part.shape[0])
                     expert_tensors[part.side][part.name] = part.view(slot.device)
                 staged[row.expert] = expert_tensors
 
             if projections is not None:
-                end = self._pack_projection_offsets(slot, rows, staged, hidden, inner, end, projections)
-            slot.device[:end].copy_(slot.pinned[:end], non_blocking=True)
+                offsets_at = 0 if cache is not None else end
+                limit = 256 if cache is not None else len(slot.host)
+                offsets_end = self._pack_projection_offsets(slot, rows, staged, hidden, inner, offsets_at,
+                                                            projections, limit=limit)
+                upload_end = max(upload_end, offsets_end)
+            if upload_end:
+                slot.device[:upload_end].copy_(slot.pinned[:upload_end], non_blocking=True)
             slot.copied.record(stream)
             slot.stream = stream
             try:
+                if cache is not None:
+                    cache.wait(stream)
+                    for row in rows:
+                        hit = cached.get(row.expert)
+                        if hit is not None:
+                            slot.device[row.start:row.end].copy_(hit, non_blocking=True)
+                    # Queue all hit copies before evicting any of their source records.
+                    for row in rows:
+                        if row.expert not in cached:
+                            cache.put((layer, row.expert), slot.device[row.start:row.end])
                 yield staged
             finally:
+                if cache is not None:
+                    cache.record(stream)
                 slot.consumed.record(stream)
 
     def close(self) -> None:
@@ -248,3 +293,5 @@ class ColdExpertStaging:
                 if slot.stream is not None:
                     slot.consumed.synchronize()
             self._slots.clear()
+            if self.device_cache is not None:
+                self.device_cache.close()
