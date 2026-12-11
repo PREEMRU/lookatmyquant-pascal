@@ -847,6 +847,24 @@ class PeriodicModelParityTest(unittest.TestCase):
     def test_mixed_rotations_with_nvfp4_and_flash_experts(self):
         self._check_periodic_model(v4_layout=False, mixed=True)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+    @torch.inference_mode()
+    def test_pinned_route_handoff_on_reused_streams(self):
+        from runtime_cuda.qwen4.route_handoff import RouteHandoff
+
+        device = torch.device("cuda")
+        handoff = RouteHandoff(device, 8, "1")
+        default = torch.cuda.current_stream(device)
+        other = torch.cuda.Stream(device=device)
+        for mode in ("sync", "1", "separate"):
+            handoff.mode = mode
+            for start, stream in enumerate((default, other, default)):
+                with torch.cuda.stream(stream):
+                    ids = torch.arange(start, start + 8, device=device).unsqueeze(0)
+                    received, work = handoff.launch_and_read(ids, lambda: ids.square())
+                    self.assertEqual(received, list(range(start, start + 8)))
+                    self.assertEqual(work[0].tolist(), [i*i for i in received])
+
     def _check_grouped_postops(self, moe, x):
         with patch.object(moe, "_batch_expert_transforms", False), patch.object(moe, "_fused_expert_reduce", False):
             reference = moe(x).view(torch.int16)

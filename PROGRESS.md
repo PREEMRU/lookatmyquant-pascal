@@ -297,4 +297,21 @@ model=work/models/qwen4-5.3-13.5gb
 - Выбран прямой staging как opt-in. Raw 256 дал около +1,6% на основном запросе и +1,2% на дополнительном, ниже порога T5a. Raw 512/1024 на коротком основном запросе уступили прямому staging. Для отката убрать `LAMQ_QWEN4_RAW_EXPERT_CACHE` и `LAMQ_QWEN4_COLD_CACHE_MB`. Следующая проверка — T5b.
 - Скрипты в `work/optimization-profile`. Из корня чата выполнить `source work/optimization-profile/env.sh`, включить флаги T2–T4c из предыдущей секции и `LAMQ_QWEN4_RAW_EXPERT_CACHE=1`. Запустить `work/.venv/bin/python -u work/optimization-profile/t5a_layouts.py work/models/qwen4-5.3-13.5gb`, затем существующие CPU/GPU suites. Полная серия — `work/.venv/bin/python -u work/optimization-profile/t5a_eval.py work/models/qwen4-5.3-13.5gb`. Для подтверждения добавить `--order CAAC --holdout-labels ''`. Логи `t5a-ab.log` и `t5a-confirm.log`.
 
+## Контрольная точка T5b
+
+- В ветке split B=1/T=1 на SM 6.1 router IDs передаются в pinned CPU-буфер до того, как GPU завершит shared expert и входное RHT. Для совместимых резидентных экспертов индексы выбираются из уже рассчитанного GPU top-k. Stock logits, нормализация, соответствие весов и порядок BF16 редукции сохраняются.
+- A = T5a, B = раннее блокирующее чтение, C = событие в том же потоке, D = отдельный поток D2H. Порядок A/B/C/D/D/C/B/A и D/A на дополнительном запросе. У всех вариантов T2–T4c и прямой staging T5a, stock, BF16 KV, greedy, prefill chunk 16, естественный файловый кеш. Точные 24 и 20 контрольных ID совпали. Сами слои проверены побитово на 240 сочетаниях. CPU suite 24 passed, 22 skipped. GPU suite 63 passed, 16 skipped, 245 subtests passed.
+
+| Вариант | Основной, т/с | Изменение к A | p95, мс |
+|---|---:|---:|---:|
+| A · Прежний маршрут | 2,220 | — | 481 |
+| B · Ранний блокирующий перенос | 2,136 | −3,75% | 495 |
+| C · Событие в том же потоке | 2,267 | +2,14% | 471 |
+| D · Отдельный поток D2H | 2,295 | +3,37% | 460 |
+
+- На дополнительном запросе 2,183 → 2,265 т/с (+3,77%), p95 502 → 485 мс. TTFT на основном 14,66 → 14,87 с, на дополнительном 13,24 → 13,11 с. RSS около 5,95 ГиБ, reserved VRAM 5,19 ГиБ, swap 0. Суммарные чтения с prefill на основном 2,384 → 2,390 ГиБ.
+- Выбран D, включается `LAMQ_QWEN4_EARLY_ROUTE=1` поверх T5a. Для отката убрать флаг. Из папки чата активировать окружение и флаги T2–T5a, запустить `work/.venv/bin/python -u work/optimization-profile/t5b_layers.py work/models/qwen4-5.3-13.5gb` с флагом T5b, затем существующие CPU/GPU suites. Полная серия — `work/.venv/bin/python -u work/optimization-profile/t5b_eval.py work/models/qwen4-5.3-13.5gb`, отдельная трасса с `--trace-dir work/optimization-profile/t5b-traces`.
+
+- В трассе одного decode-токена все 40 переносов router IDs по 64 байта перешли с pageable на pinned буфер и в отдельный CUDA stream. H2D-вызовов стало 43 вместо 59, `cudaStreamSynchronize` — 5 вместо 61, `cudaEventSynchronize` — 80 вместо 40.
+
 [Полная архитектура](OPTIMIZATION_PLAN.md)

@@ -54,6 +54,7 @@ from .codec import (
     unpack_signs_np,
 )
 from .embedding import StreamingEmbedding
+from .route_handoff import RouteHandoff
 from .expert_staging import GROUPED_STAGED_FORMATS, ColdExpertStaging, StagedProjection
 from .triton_kernels import (
     HAS_TRITON,
@@ -671,6 +672,7 @@ class PackedQwen4MoE:
         self.luts = luts
         self.cold_store = cold_store
         self.expert_staging: ColdExpertStaging | None = None
+        self.route_handoff: RouteHandoff | None = None
         self.is_split = bool(layer_meta.get("is_split", False))
         self._split_single_token = (
             self.is_split and device.type == "cuda"
@@ -767,16 +769,21 @@ class PackedQwen4MoE:
 
     def _run_hot_group(
         self, routes: list[tuple[int, int]], x: torch.Tensor, rotated: torch.Tensor,
+        *, route_indices: torch.Tensor | None = None,
     ) -> dict[int, torch.Tensor]:
         if self._grouped_hot is None:
             return {}
         gu_side, dn_side = self._grouped_hot
-        experts = [e for _, e in routes if gu_side.supported[e] and dn_side.supported[e]]
+        active_routes = [(slot, e) for slot, e in routes if gu_side.supported[e] and dn_side.supported[e]]
+        experts = [e for _, e in active_routes]
         if len(experts) < 2:
             return {}
         ids = None
         if all(gu_side.formats[e] != "nvfp4r" and dn_side.formats[e] != "nvfp4r" for e in experts):
-            ids = torch.tensor(experts, dtype=torch.int32, device=x.device)
+            if route_indices is None:
+                ids = torch.tensor(experts, dtype=torch.int32, device=x.device)
+            else:
+                ids = torch.cat([route_indices[0, slot:slot + 1] for slot, _ in active_routes]).to(torch.int32)
         batched = self._batch_expert_transforms
         gu_rows = gu_side(experts, [x] * len(experts), rotated, ids, batch_transforms=batched)
         if batched:
@@ -995,15 +1002,23 @@ class PackedQwen4MoE:
             s_in=dn["s_in"], s_out=dn.get("s_out") if df not in self._disabled_out_rot["dn"] else None,
         )
 
+    def _shared_output(self, x: torch.Tensor) -> torch.Tensor:
+        sh_g, sh_u = self.shared_gu_fused(x)
+        sh = self.shared_down(F.silu(sh_g) * sh_u)
+        return torch.sigmoid(F.linear(x.float(), self.shared_gate_w)).to(x.dtype) * sh
+
+    def _shared_work(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return self._shared_output(x), _fast_rht_in(x, self.gu_s_in)
+
     def __call__(self, hidden_states: torch.Tensor) -> torch.Tensor:
         B, T, H = hidden_states.shape
         x = hidden_states.reshape(-1, H)
         N = int(x.shape[0])
+        single = self._split_single_token and B == T == 1 and x.dtype == torch.bfloat16 and x.is_contiguous()
+        handoff = self.route_handoff if single else None
 
-        # Shared expert (fused gate+up stage on CUDA decode)
-        sh_g, sh_u = self.shared_gu_fused(x)
-        sh = self.shared_down(F.silu(sh_g) * sh_u)
-        sh = torch.sigmoid(F.linear(x.float(), self.shared_gate_w)).to(x.dtype) * sh
+        if handoff is None:
+            sh = self._shared_output(x)
 
         # Top-K router (FP32 to avoid BF16 T=4 vs T=1 GEMM/GEMV tie flips on 256-expert boundaries)
         logits = F.linear(x.float(), self.router_w)
@@ -1014,8 +1029,12 @@ class PackedQwen4MoE:
             topk_w = topk_w / topk_w.sum(dim=-1, keepdim=True)
         topk_w = topk_w.to(x.dtype)
 
-        # Shared input RHT computed ONCE for all K active experts
-        xr_all = _fast_rht_in(x, self.gu_s_in)
+        # Shared input RHT computed once for all K active experts.
+        if handoff is None:
+            xr_all = _fast_rht_in(x, self.gu_s_in)
+            route_ids = None
+        else:
+            route_ids, (sh, xr_all) = handoff.launch_and_read(topk_idx.detach(), lambda: self._shared_work(x))
 
         # Zero-sync fused CUDA MoESideGEMV path (CUDA-Graph safe for T<=4; micro-sliced at 64 tokens for fast low-VRAM prefill!)
         if self._fast_moe and x.is_cuda:
@@ -1053,16 +1072,17 @@ class PackedQwen4MoE:
             return (out + sh).reshape(B, T, H)
 
         # Prefill / split-Flash / CPU reference path
-        single = self._split_single_token and B == T == 1 and x.dtype == torch.bfloat16 and x.is_contiguous()
         fuse_reduce = single and self._fused_expert_reduce and 0 < K <= 8 and sh.dtype == torch.bfloat16
         out = None if fuse_reduce else torch.zeros_like(x)
-        idx_cpu = topk_idx.detach().cpu()
+        idx_cpu = topk_idx.detach().cpu() if route_ids is None else None
         if single:
             # Match the reference expert order and round each weighted contribution before adding.
             weights = topk_w[0]
-            routes = sorted(enumerate(idx_cpu[0].tolist()), key=lambda route: route[1])
+            ids = idx_cpu[0].tolist() if route_ids is None else route_ids
+            routes = sorted(enumerate(ids), key=lambda route: route[1])
             # Enqueue resident work before the host prepares cold records.
-            grouped = self._run_hot_group(routes, x, xr_all)
+            device_route = topk_idx if handoff is not None and handoff.mode != "sync" else None
+            grouped = self._run_hot_group(routes, x, xr_all, route_indices=device_route)
             projections = [] if self._grouped_cold else None
             lease = nullcontext({})
             if self.expert_staging is not None:
@@ -1985,6 +2005,12 @@ class Qwen4CUDAModel:
                 opened.callback(staging.close)
                 for layer in self.layers:
                     layer.mlp.expert_staging = staging
+            handoff_mode = os.environ.get("LAMQ_QWEN4_EARLY_ROUTE")
+            if handoff_mode in ("1", "sync", "same", "separate") and any(layer.mlp._split_single_token for layer in self.layers):
+                mode = "separate" if handoff_mode == "1" else handoff_mode
+                handoff = RouteHandoff(self.device, self.config.num_experts_per_tok, mode)
+                for layer in self.layers:
+                    layer.mlp.route_handoff = handoff
             # Unsupported expert layouts select routes on the CPU, including in whole-RAM packs.
             self._graph_safe_experts = all(layer.mlp._fast_moe for layer in self.layers)
 
