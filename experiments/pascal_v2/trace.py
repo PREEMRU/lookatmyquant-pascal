@@ -37,6 +37,17 @@ def main():
         iterator = stream_tokens(model,ids,max_tokens=12,eos_ids=eos_ids(model,tok),temperature=0.,prefill_chunk=16)
         tokens = [next(iterator) for _ in range(3)]
         with ExitStack() as stack:
+            outputs = {id(getattr(layer, "out_proj", None) or layer.o_proj) for layer in model.target.layers}
+            linear = q.PackedQwen4Linear.__call__
+
+            @wraps(linear)
+            def measured_linear(op, x):
+                if id(op) in outputs:
+                    with MARK("v2/output_projection"):
+                        return linear(op, x)
+                return linear(op, x)
+
+            stack.enter_context(patch.object(q.PackedQwen4Linear, "__call__", measured_linear))
             batch = ColdExpertStaging.batch
 
             @contextmanager

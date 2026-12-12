@@ -176,6 +176,8 @@ def _packed_matvec_or_matmul(
     s_blk: torch.Tensor | None = None,
     dense_stage: Any = None,
     pre_rotated: bool = False,
+    *,
+    pascal_stage: Any = None,
 ) -> torch.Tensor:
     """Compute `x @ W.T` for a single packed matrix (`x`: `[..., n]`), using Split-K DenseStageGEMV on CUDA decode."""
     orig_shape = x.shape[:-1]
@@ -200,7 +202,8 @@ def _packed_matvec_or_matmul(
     if x.is_cuda and T <= 4:
         if dense_stage is not None:
             if T == 1:
-                y = dense_stage(xr).unsqueeze(0)
+                stage = pascal_stage if pascal_stage is not None and pascal_stage.supports(xr) else dense_stage
+                y = stage(xr).unsqueeze(0)
             else:
                 y = dense_stage(xr.unsqueeze(0))
         else:
@@ -251,9 +254,18 @@ class PackedQwen4Linear:
         self.row_scale = row_scale.to(device=device, dtype=torch.float32).contiguous() if row_scale is not None else None
 
         self._stage = None
+        self._pascal_stage = None
         if _can_use_dense_stage(fmt, self.n, device):
             from ..inkling.gemv import DenseStageGEMV
             self._stage = DenseStageGEMV([(fmt, self.m, self.codes, self.scales, self.lut)], self.n, [0])
+
+    def configure_pascal_stage(self, device: torch.device) -> None:
+        if self._stage is None:
+            return
+        from ..inkling.pascal_gemv import PascalFixedLUTStage
+
+        mats = [(self.fmt, self.m, self.codes, self.scales, self.lut)]
+        self._pascal_stage = PascalFixedLUTStage.try_create(self._stage, mats, device)
 
     def _post(self, y: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         if self.row_scale is not None:
@@ -268,7 +280,7 @@ class PackedQwen4Linear:
             x, self.fmt, self.codes, self.scales, self.lut, self.m, self.n,
             s_in=self.s_in, s_out=self.s_out,
             block_scales=self.block_scales, outer=self.outer, s_blk=self.s_blk,
-            dense_stage=self._stage,
+            dense_stage=self._stage, pascal_stage=self._pascal_stage,
         )
         return self._post(y, x)
 
@@ -1598,6 +1610,7 @@ class Qwen4DecoderLayer:
             self.ple_dilation = cfg.ngram_size
             self.ple_state_len = (cfg.ple_conv_kernel_size - 1) * self.ple_dilation
 
+        pascal_output = os.environ.get("LAMQ_QWEN4_PASCAL_OUT") == "1"
         if self.layer_type == "linear_attention":
             self.in_proj_qkv = _mk_lin("linear_attn.in_proj_qkv")
             self.in_proj_z = _mk_lin("linear_attn.in_proj_z")
@@ -1606,6 +1619,8 @@ class Qwen4DecoderLayer:
                 pascal_fixed_lut=os.environ.get("LAMQ_QWEN4_PASCAL_QKVZ") == "1",
             )
             self.out_proj = _mk_lin("linear_attn.out_proj")
+            if pascal_output:
+                self.out_proj.configure_pascal_stage(device)
             self.in_proj_a = steering[f"{pref}.linear_attn.in_proj_a.weight"].to(device=device, dtype=torch.float32).contiguous()
             self.in_proj_b = steering[f"{pref}.linear_attn.in_proj_b.weight"].to(device=device, dtype=torch.float32).contiguous()
             self.conv_w = steering[f"{pref}.linear_attn.conv1d.weight"].to(device=device, dtype=torch.bfloat16).contiguous()  # [C, 1, 4]
@@ -1623,6 +1638,8 @@ class Qwen4DecoderLayer:
             self.v_proj = _mk_lin("self_attn.v_proj")
             self.qkv_fused = FusedPackedStage([self.q_proj, self.k_proj, self.v_proj], device)
             self.o_proj = _mk_lin("self_attn.o_proj")
+            if pascal_output:
+                self.o_proj.configure_pascal_stage(device)
             self.q_norm = steering[f"{pref}.self_attn.q_norm.weight"].to(device=device, dtype=torch.bfloat16).contiguous()
             self.k_norm = steering[f"{pref}.self_attn.k_norm.weight"].to(device=device, dtype=torch.bfloat16).contiguous()
             self.idx_qk_w = steering[f"{pref}.self_attn.indexer.index_qk_proj.weight"].to(device=device, dtype=torch.bfloat16).contiguous()

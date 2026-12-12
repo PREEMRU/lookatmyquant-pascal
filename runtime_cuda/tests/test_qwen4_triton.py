@@ -832,6 +832,44 @@ class PascalFixedLUTTests(unittest.TestCase):
             self.assertTrue(torch.equal(half_levels(x).view(torch.int32), grouped(x).view(torch.int32)))
 
 
+    def test_exact_output_projection_with_lora_and_row_scale(self):
+        from runtime_cuda.inkling.pascal_gemv import PascalFixedLUTStage
+        from runtime_cuda.qwen4.model import PackedQwen4Linear
+
+        device = torch.device(DEV)
+        if torch.cuda.get_device_capability(device) != (6, 1):
+            self.skipTest("requires SM 6.1")
+        generator = torch.Generator(device=device).manual_seed(614)
+        m, n = 128, 2048
+
+        def rand(*shape):
+            return torch.randn(shape, device=device, generator=generator)
+
+        tensors = {
+            "codes": torch.randint(0, 256, (m, n), dtype=torch.uint8, device=device, generator=generator),
+            "scales": (rand(m) * 0.02).half(),
+            "s_in": rand(n).sign(),
+            "s_out": rand(m).sign(),
+        }
+        op = PackedQwen4Linear(
+            "lm8", (m, n), tensors, {"lm8": rand(256)}, device,
+            lora_A=rand(2, n) * 0.02, lora_B=rand(m, 2) * 0.02, row_scale=1 + rand(m) * 0.1,
+        )
+        x = rand(1, 4, n).bfloat16()
+        baseline = op(x[:, :1])
+        prefill = op(x)
+        op.configure_pascal_stage(device)
+        if op._pascal_stage is None:
+            self.skipTest("requires the optional CUDA extension and reference geometry")
+        with patch.object(PascalFixedLUTStage, "__call__", autospec=True,
+                          side_effect=PascalFixedLUTStage.__call__) as native:
+            actual = op(x[:, :1])
+            self.assertEqual(native.call_count, 1)
+            self.assertTrue(torch.equal(actual.view(torch.int16), baseline.view(torch.int16)))
+            self.assertTrue(torch.equal(op(x).view(torch.int16), prefill.view(torch.int16)))
+            self.assertEqual(native.call_count, 1)
+
+
 
 @NEEDS_GPU
 @unittest.skipUnless(FIXTURE.exists(), "needs the mini Qwen4 fixture from tests/test_qwen4_runtime.py")

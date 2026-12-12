@@ -133,6 +133,10 @@ def main():
         head_groups = getattr(model.target.lm_head, "_fast_groups", ())
         emit(load_s=time.perf_counter()-start,
              pascal_head_groups=sum(g.get("pascal_stage") is not None for g in head_groups),
+             pascal_output_projections=sum(
+                 (getattr(layer, "out_proj", None) or layer.o_proj)._pascal_stage is not None
+                 for layer in model.target.layers
+             ),
              **process_memory())
         if args.head or args.joint:
             from head_probe import install
