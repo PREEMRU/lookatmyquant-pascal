@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Launch the built-in browser chat with the local GTX 1070 profile.
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+source experiments/pascal_v2/env.sh
+
+work_dir="$(cd .. && pwd -P)"
+runtime="$work_dir/.venv/bin/lamq"
+model="$work_dir/models/qwen4-5.3-13.5gb"
+if [[ ! -x "$runtime" || ! -s "$model/head_packed.safetensors" ]]; then
+    echo "Локальный LookAtMyQuant или веса Qwen4 не найдены рядом с репозиторием." >&2
+    exit 1
+fi
+
+port=${LAMQ_WEB_PORT:-8765}
+if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+    echo "LAMQ_WEB_PORT должен быть целым числом от 1 до 65535." >&2
+    exit 2
+fi
+"$work_dir/.venv/bin/python" - "$port" <<'PY'
+import socket
+import sys
+
+port = int(sys.argv[1])
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("127.0.0.1", port))
+    except OSError as exc:
+        sys.exit(f"Порт {port} недоступен ({exc.strerror}). Укажи другой через LAMQ_WEB_PORT.")
+PY
+
+url="http://127.0.0.1:$port/"
+printf 'Локальный чат Qwen4: %s\nОстановка сервера: Ctrl+C\n' "$url"
+
+if [[ ${LAMQ_WEB_NO_BROWSER:-0} != 1 ]] && command -v xdg-open >/dev/null && command -v curl >/dev/null; then
+    server_pid=$$
+    (
+        deadline=$((SECONDS + 120))
+        while (( SECONDS < deadline )) && kill -0 "$server_pid" 2>/dev/null; do
+            if curl --noproxy '*' --fail --silent --max-time 1 --output /dev/null "$url"; then
+                xdg-open "$url" >/dev/null 2>&1 || true
+                exit
+            fi
+            sleep 1
+        done
+    ) &
+fi
+
+export LAMQ_QWEN4_PASCAL_HEAD=1
+exec "$runtime" serve "$model" --ui --device cuda --host 127.0.0.1 --port "$port" \
+    --router-mode stock --global-kv bf16 --prefill-chunk 16 --max-batch 1 \
+    --context 2048 --max-tokens 512 --reasoning-effort off --temp 0 --no-warmup
