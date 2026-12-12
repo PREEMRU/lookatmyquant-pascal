@@ -1329,6 +1329,38 @@ class PeriodicSplitRouterTest(unittest.TestCase):
         self.assertEqual(reloaded.tobytes(), expected.tobytes())
         self.assertEqual(store.misses, 3)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
+    @torch.inference_mode()
+    def test_gpu_expert_cache_refusal_uses_exact_staging(self):
+        from runtime_cuda.qwen4.codec import ColdExpertBlobStore
+        from runtime_cuda.qwen4.expert_staging import ColdExpertStaging
+
+        meta = json.loads((self.split / "layer_00_meta.json").read_text())
+        model_experts = meta["experts"]
+        expert = int(next(iter(model_experts["cold_index"])))
+        width, inner = model_experts["hidden_size"], model_experts["intermediate_size"]
+        store = ColdExpertBlobStore(self.split, [meta], max_cache_bytes=0, raw_records=True)
+        self.addCleanup(store.close)
+        expected = store.get_expert_raw(0, expert)["gu"]["codes"]
+        device = torch.device("cuda")
+        for reason in ("headroom", "allocation"):
+            with self.subTest(reason=reason):
+                stager = ColdExpertStaging(store, device, slot_bytes=1 << 20, gpu_cache_bytes=1 << 20)
+                self.addCleanup(stager.close)
+                self.assertTrue(stager._allocate())
+                cache = stager.device_cache
+                if reason == "headroom":
+                    with patch("torch.cuda.mem_get_info", return_value=(cache.headroom + cache.capacity - 1, 8 << 30)):
+                        self.assertFalse(cache.ensure_allocated())
+                else:
+                    with patch("torch.empty", side_effect=torch.cuda.OutOfMemoryError("test allocation")):
+                        self.assertFalse(cache.ensure_allocated())
+                self.assertIsNone(cache._arena)
+                with stager.batch(0, [expert], width, inner) as batch:
+                    actual = batch[expert]["gu"]["codes"].cpu().numpy()
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+                self.assertEqual((cache.hits, cache.used), (0, 0))
+
     def test_preadv_exact_retries_and_detects_eof(self):
         from runtime_cuda.qwen4.codec import _preadv_exact
 

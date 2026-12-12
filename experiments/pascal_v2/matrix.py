@@ -18,7 +18,13 @@ ANCHOR = "Перечисли десять крупнейших планет и �
 CODE = "Напиши на Python функцию, которая объединяет пересекающиеся интервалы. Дай код и два примера."
 SEASONS = "Объясни по-русски небольшими абзацами, почему сменяются времена года и почему расстояние до Солнца не является основной причиной."
 CONTEXT = "Наблюдатели записывали высоту солнца, продолжительность дня и температуру на разных широтах. "
-CASES = {"anchor": (ANCHOR, 128), "code": (CODE, 24), "context": (CONTEXT * 8 + SEASONS, 24)}
+DEFAULT_CASES = ("anchor", "code", "context")
+CASES = {
+    "anchor": (ANCHOR, 128),
+    "code": (CODE, 24),
+    "context": (CONTEXT * 8 + SEASONS, 24),
+    "long": (CONTEXT * 48 + SEASONS, 24),
+}
 CAPS = {"A": 512, "B": 768, "C": 1024}
 
 
@@ -45,7 +51,9 @@ def measure(model, tok, name, prompt, limit, cap, label):
                     cached=cache.hit_bytes, hits=cache.hits, misses=cache.misses)
     counters0 = counters()
     tokens, clocks = [], []
-    torch.cuda.reset_peak_memory_stats()
+    device = model.target.device
+    free_before_prefill = torch.cuda.mem_get_info(device)[0]
+    torch.cuda.reset_peak_memory_stats(device)
     stats = {}
     start = time.perf_counter()
     for token in stream_tokens(model, ids, max_tokens=limit, eos_ids=stop, temperature=0.,
@@ -54,11 +62,20 @@ def measure(model, tok, name, prompt, limit, cap, label):
         tokens.append(token)
         if len(tokens) == 1:
             counters1 = counters()
-            free_after_prefill = torch.cuda.mem_get_info(model.target.device)[0]
+            free_after_prefill = torch.cuda.mem_get_info(device)[0]
+            prefill_peak_allocated = torch.cuda.max_memory_allocated(device)
+            prefill_peak_reserved = torch.cuda.max_memory_reserved(device)
+            torch.cuda.reset_peak_memory_stats(device)
     counters2 = counters()
-    free_after_decode = torch.cuda.mem_get_info(model.target.device)[0]
+    free_after_decode = torch.cuda.mem_get_info(device)[0]
+    decode_peak_allocated = torch.cuda.max_memory_allocated(device)
+    decode_peak_reserved = torch.cuda.max_memory_reserved(device)
     intervals = [(b-a)*1000 for a,b in zip(clocks, clocks[1:])]
-    assert cache._arena is not None
+    allocated_cache_bytes = cache._arena.nbytes if cache._arena is not None else 0
+    assert allocated_cache_bytes == cap << 20, (name, label, cap, allocated_cache_bytes)
+    memory = process_memory()
+    memory["torch_gpu_max_allocated_mib"] = max(prefill_peak_allocated, decode_peak_allocated) / 2**20
+    memory["torch_gpu_max_reserved_mib"] = max(prefill_peak_reserved, decode_peak_reserved) / 2**20
     if name == "anchor":
         assert digest(tokens[:24]) == "1da288ba83a4e4aae6b11bac25a6aac5dc478e368de5ff8414e8f990352abd50"
     emit(case=name, arm=label, cache_mib=cap, input_ids=ids, ids=tokens, sha256=digest(tokens),
@@ -67,8 +84,14 @@ def measure(model, tok, name, prompt, limit, cap, label):
          p50=statistics.median(intervals), p95=sorted(intervals)[int(.95*(len(intervals)-1))],
          prefill={k:counters1[k]-counters0[k] for k in counters2},
          decode={k:counters2[k]-counters1[k] for k in counters2},
+         input_tokens=len(ids), cache_allocated_bytes=allocated_cache_bytes, cache_used_bytes=cache.used,
+         free_before_prefill_mib=free_before_prefill / 2**20,
          free_after_prefill_mib=free_after_prefill / 2**20,
-         free_after_decode_mib=free_after_decode / 2**20, **process_memory())
+         free_after_decode_mib=free_after_decode / 2**20,
+         prefill_peak_allocated_mib=prefill_peak_allocated / 2**20,
+         prefill_peak_reserved_mib=prefill_peak_reserved / 2**20,
+         decode_peak_allocated_mib=decode_peak_allocated / 2**20,
+         decode_peak_reserved_mib=decode_peak_reserved / 2**20, **memory)
     return tokens
 
 
@@ -115,7 +138,7 @@ def main():
     parser.add_argument("--model", default="../models/qwen4-5.3-13.5gb", type=Path)
     parser.add_argument("--order", default="ABCCBA")
     parser.add_argument("--fixed-cache", type=int, choices=CAPS.values(), help="Hold this cache size across arms.")
-    parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=DEFAULT_CASES)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--joint", action="store_true", help="B=head + fixed outputs + 1024 MiB cache vs A=512.")
     mode.add_argument("--head", action="store_true", help="A=stock head, B=isolated prototype. Both caches 512 MiB.")
