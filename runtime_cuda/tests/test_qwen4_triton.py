@@ -774,6 +774,65 @@ class PascalFixedLUTTests(unittest.TestCase):
         self.assertTrue(torch.equal(actual.view(torch.int32), expected.view(torch.int32)))
 
 
+    def test_exact_rtr_formats_and_current_stream(self):
+        from runtime_cuda.inkling.gemv import DenseStageGEMV
+        from runtime_cuda.inkling.pascal_gemv import PascalRTRStage
+        from runtime_cuda.inkling.tuning import tuning_for
+
+        device = torch.device(DEV)
+        if torch.cuda.get_device_capability(device) != (6, 1):
+            self.skipTest("requires SM 6.1")
+        generator = torch.Generator(device=device).manual_seed(613)
+        n = 2048
+        mats = []
+        for bits, m in ((2, 31), (3, 32), (4, 33)):
+            codes = torch.randint(0, 256, (m, n * bits // 8), device=device,
+                                  dtype=torch.uint8, generator=generator)
+            # Distinct states at row ends check cross-word decoding without crossing into the next row.
+            codes[:, -4:] = 0xff
+            scales = torch.rand(m, device=device, dtype=torch.float16, generator=generator)
+            table = torch.rand(4096, device=device, generator=generator).mul_(2).sub_(1)
+            mats.append((f"rtr{bits}", m, codes, scales, table))
+        ref = DenseStageGEMV(mats, n, list(range(len(mats))), BLOCK_M=16, BLOCK_C=32,
+                             num_warps=2, num_stages=3, split_k=1)
+        with patch("runtime_cuda.inkling.pascal_gemv._load_extension", return_value=None):
+            self.assertIsNone(PascalRTRStage.try_create(ref, mats, device))
+        with patch("torch.cuda.get_device_capability", return_value=(8, 6)):
+            self.assertIsNone(PascalRTRStage.try_create(ref, mats, device))
+        fast = PascalRTRStage.try_create(ref, mats, device)
+        if fast is None:
+            self.skipTest("requires the optional CUDA extension toolchain")
+        broken = list(mats)
+        fmt, m, codes, scale, table = broken[-1]
+        broken[-1] = fmt, m, codes[:, :-4].contiguous(), scale, table
+        self.assertIsNone(PascalRTRStage.try_create(ref, broken, device))
+
+        other = torch.cuda.Stream(device=device)
+        other.wait_stream(torch.cuda.current_stream(device))
+        with torch.cuda.stream(other):
+            for seed in range(4):
+                generator.manual_seed(seed)
+                x = torch.randn((len(mats), n), device=device, generator=generator)
+                self.assertTrue(fast.supports(x))
+                self.assertFalse(fast.supports(x.t().contiguous().t()))
+                self.assertFalse(fast.supports(x.unsqueeze(1)))
+                self.assertTrue(torch.equal(fast(x).view(torch.int32), ref(x).view(torch.int32)))
+            x.zero_()
+            self.assertTrue(torch.equal(fast(x).view(torch.int32), ref(x).view(torch.int32)))
+        other.synchronize()
+
+        with patch.dict(tuning_for(device).multitable, {"rtr2": 2}):
+            grouped = DenseStageGEMV(mats, n, list(range(len(mats))), BLOCK_M=16, BLOCK_C=32,
+                                     num_warps=2, num_stages=3, split_k=1)
+            self.assertEqual(grouped.consts["G0"], 2)
+            half_levels = PascalRTRStage.try_create(grouped, mats, device)
+            self.assertIsNotNone(half_levels)
+            self.assertTrue(torch.equal(half_levels.luts[0], mats[0][-1].half().float()))
+            x = torch.randn((len(mats), n), device=device, generator=generator)
+            self.assertTrue(torch.equal(half_levels(x).view(torch.int32), grouped(x).view(torch.int32)))
+
+
+
 @NEEDS_GPU
 @unittest.skipUnless(FIXTURE.exists(), "needs the mini Qwen4 fixture from tests/test_qwen4_runtime.py")
 class Qwen4ModelGpuTests(unittest.TestCase):

@@ -54,7 +54,9 @@ def measure(model, tok, name, prompt, limit, cap, label):
         tokens.append(token)
         if len(tokens) == 1:
             counters1 = counters()
+            free_after_prefill = torch.cuda.mem_get_info(model.target.device)[0]
     counters2 = counters()
+    free_after_decode = torch.cuda.mem_get_info(model.target.device)[0]
     intervals = [(b-a)*1000 for a,b in zip(clocks, clocks[1:])]
     assert cache._arena is not None
     if name == "anchor":
@@ -64,7 +66,9 @@ def measure(model, tok, name, prompt, limit, cap, label):
          ttft=clocks[0]-start, tps=1000/statistics.mean(intervals),
          p50=statistics.median(intervals), p95=sorted(intervals)[int(.95*(len(intervals)-1))],
          prefill={k:counters1[k]-counters0[k] for k in counters2},
-         decode={k:counters2[k]-counters1[k] for k in counters2}, **process_memory())
+         decode={k:counters2[k]-counters1[k] for k in counters2},
+         free_after_prefill_mib=free_after_prefill / 2**20,
+         free_after_decode_mib=free_after_decode / 2**20, **process_memory())
     return tokens
 
 
@@ -126,7 +130,10 @@ def main():
         assert model.target.active_router_mode == "stock"
         assert sum(getattr(getattr(layer,"qkvz_fused",None),"pascal_stage",None) is not None
                    for layer in model.target.layers) == 28
-        emit(load_s=time.perf_counter()-start, **process_memory())
+        head_groups = getattr(model.target.lm_head, "_fast_groups", ())
+        emit(load_s=time.perf_counter()-start,
+             pascal_head_groups=sum(g.get("pascal_stage") is not None for g in head_groups),
+             **process_memory())
         if args.head or args.joint:
             from head_probe import install
             switch = install(model.target.lm_head)

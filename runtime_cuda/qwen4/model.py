@@ -466,6 +466,7 @@ class PackedQwen4LMHead:
         if device.type == "cuda":
             from ..inkling.gemv import DenseStageGEMV
             cur_q: list[dict[str, Any]] = []
+            pascal_head = os.environ.get("LAMQ_QWEN4_PASCAL_HEAD") == "1"
 
             def _flush() -> None:
                 if not cur_q:
@@ -473,7 +474,13 @@ class PackedQwen4LMHead:
                 mats = [(b["fmt"], b["m"], b["codes"], b["scales"], b["lut"]) for b in cur_q]
                 st_g = DenseStageGEMV(mats, self.D, list(range(len(cur_q))))
                 s_in_g = torch.stack([b["s_in"] for b in cur_q], dim=0).contiguous()
-                self._fast_groups.append({"kind": "stage", "stage": st_g, "s_in": s_in_g, "n_mats": len(cur_q)})
+                entry = {"kind": "stage", "stage": st_g, "s_in": s_in_g, "n_mats": len(cur_q)}
+                if pascal_head:
+                    from ..inkling.pascal_gemv import PascalFixedLUTStage, PascalRTRStage
+
+                    entry["pascal_stage"] = (PascalFixedLUTStage.try_create(st_g, mats, device)
+                                             or PascalRTRStage.try_create(st_g, mats, device))
+                self._fast_groups.append(entry)
                 cur_q.clear()
 
             for b in self.buckets:
@@ -493,7 +500,10 @@ class PackedQwen4LMHead:
             if g["kind"] == "stage":
                 nm = g["n_mats"]
                 xr = _fast_rht_in(x2.unsqueeze(0).expand(nm, T, self.D), g["s_in"])
-                y = g["stage"](xr[:, 0, :] if T == 1 else xr)
+                rows = xr[:, 0, :] if T == 1 else xr
+                candidate = g.get("pascal_stage") if T == 1 else None
+                stage = candidate if candidate is not None and candidate.supports(rows) else g["stage"]
+                y = stage(rows)
                 parts.append(y.unsqueeze(0) if T == 1 else y)
             else:
                 bk = g["bucket"]
