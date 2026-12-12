@@ -1,0 +1,41 @@
+{
+  "id": 57,
+  "request": {
+    "model": "qwen4-5.3-13.5gb",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Complete this Python function. Return only Python code with imports and signature, no docstring, examples or explanation.\n\n\ndef monotonic(l: list):\n    \"\"\"Return True is list elements are monotonically increasing or decreasing.\n    >>> monotonic([1, 2, 4, 20])\n    True\n    >>> monotonic([1, 20, 4, 10])\n    False\n    >>> monotonic([4, 1, 0, -10])\n    True\n    \"\"\"\n"
+      }
+    ],
+    "temperature": 0,
+    "reasoning_effort": "off",
+    "max_tokens": 256,
+    "context_length": 2048
+  },
+  "response": {
+    "id": "chatcmpl-e4b04c98b7914c47bcb5a58f1e571e44",
+    "object": "chat.completion",
+    "created": 1797110779,
+    "model": "qwen4-5.3-13.5gb",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "```python\ndef monotonic(l: list):\n    \"\"\"Return True is list elements are monotonically increasing or decreasing.\n    >>> monotonic([1, 2, 4, 20])\n    True\n    >>> monotonic([1, 20, 4, 10])\n    False\n    >>> monotonic([4, 1, 0, -10])\n    True\n    \"\"\"\n    return all(l[i] <= l[i + 1] for i in range(len(l) - 1)) or all(l[i] >= l[i + 1] for i in range(len(l) - 1))\n```"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 137,
+      "completion_tokens": 144,
+      "total_tokens": 281,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  "seconds": 99.29
+}

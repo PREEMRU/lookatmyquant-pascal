@@ -1,0 +1,41 @@
+{
+  "id": 139,
+  "request": {
+    "model": "qwen4-5.3-13.5gb",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Complete this Python function. Return only Python code with imports and signature, no docstring, examples or explanation.\n\ndef special_factorial(n):\n    \"\"\"The Brazilian factorial is defined as:\n    brazilian_factorial(n) = n! * (n-1)! * (n-2)! * ... * 1!\n    where n > 0\n\n    For example:\n    >>> special_factorial(4)\n    288\n\n    The function will receive an integer as input and should return the special\n    factorial of this integer.\n    \"\"\"\n"
+      }
+    ],
+    "temperature": 0,
+    "reasoning_effort": "off",
+    "max_tokens": 256,
+    "context_length": 2048
+  },
+  "response": {
+    "id": "chatcmpl-3e6050e11a3f497a8690331e23788e44",
+    "object": "chat.completion",
+    "created": 1797111012,
+    "model": "qwen4-5.3-13.5gb",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "```python\ndef special_factorial(n):\n    result = 1\n    for i in range(1, n + 1):\n        fact = 1\n        for j in range(1, i + 1):\n            fact *= j\n        result *= fact\n    return result\n```"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 144,
+      "completion_tokens": 66,
+      "total_tokens": 210,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  "seconds": 66.7
+}

@@ -1,0 +1,62 @@
+{
+  "163": {
+    "result": "SyntaxError: invalid character '\u2192' (U+2192)",
+    "stop": "length",
+    "seconds": 132.45,
+    "tokens": 256
+  },
+  "28": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 43.07,
+    "tokens": 28
+  },
+  "6": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 90.48,
+    "tokens": 108
+  },
+  "70": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 93.37,
+    "tokens": 105
+  },
+  "62": {
+    "result": "AssertionError",
+    "stop": "stop",
+    "seconds": 55.62,
+    "tokens": 30
+  },
+  "57": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 99.29,
+    "tokens": 144
+  },
+  "35": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 78.72,
+    "tokens": 97
+  },
+  "26": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 86.78,
+    "tokens": 118
+  },
+  "139": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 66.7,
+    "tokens": 66
+  },
+  "22": {
+    "result": "pass",
+    "stop": "stop",
+    "seconds": 60.21,
+    "tokens": 48
+  }
+}

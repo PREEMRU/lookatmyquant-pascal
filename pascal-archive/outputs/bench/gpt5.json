@@ -1,0 +1,222 @@
+{
+  "163": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "AssertionError: Test 3",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "28": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "6": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "70": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "62": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "57": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "35": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "26": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "139": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ],
+  "22": [
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    },
+    {
+      "result": "pass",
+      "model": "gpt-5-mini"
+    }
+  ]
+}

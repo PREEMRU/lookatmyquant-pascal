@@ -1,0 +1,27 @@
+#!/bin/bash
+set -eu
+url=http://127.0.0.1:8765
+unit=qwen4-web
+if [[ ${1:-} == stop ]]; then
+    systemctl --user stop "$unit"
+    exit
+fi
+ready() {
+    curl -fs --max-time 2 --noproxy '*' "$url/v1/models" | grep -q '"qwen4-5.3-13.5gb"'
+}
+if ! ready && ! systemctl --user is-active --quiet "$unit"; then
+    systemd-run --user --collect --unit="$unit" --setenv=PYTHONUNBUFFERED=1 --setenv=LAMQ_WEB_NO_BROWSER=1 "${LAMQ_REPO:?Set LAMQ_REPO to the absolute repository path}/qwen-web"
+fi
+echo "Загрузка Qwen4…"
+for ((i=0;i<180;i++)); do
+    if ready; then
+        echo "$url/    Остановка — qwen-web stop"
+        if [[ ${LAMQ_WEB_NO_BROWSER:-0} != 1 ]]; then xdg-open "$url/"; fi
+        exit 0
+    fi
+    systemctl --user is-active --quiet "$unit" || break
+    sleep 1
+done
+journalctl --user -u "$unit" -n 12 --no-pager >&2
+zenity --error --text="Qwen4 не отвечает. Проверь журнал командой journalctl --user -u qwen4-web -n 20" || true
+exit 1

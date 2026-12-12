@@ -1,0 +1,41 @@
+{
+  "id": 22,
+  "request": {
+    "model": "qwen4-5.3-13.5gb",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Complete this Python function. Return only Python code with imports and signature, no docstring, examples or explanation.\nfrom typing import List, Any\n\n\ndef filter_integers(values: List[Any]) -> List[int]:\n    \"\"\" Filter given list of any python values only for integers\n    >>> filter_integers(['a', 3.14, 5])\n    [5]\n    >>> filter_integers([1, 2, 3, 'abc', {}, []])\n    [1, 2, 3]\n    \"\"\"\n"
+      }
+    ],
+    "temperature": 0,
+    "reasoning_effort": "off",
+    "max_tokens": 256,
+    "context_length": 2048
+  },
+  "response": {
+    "id": "chatcmpl-8c925f64571c4a2d95c904c1c827a864",
+    "object": "chat.completion",
+    "created": 1797111072,
+    "model": "qwen4-5.3-13.5gb",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "```python\nfrom typing import List, Any\n\n\ndef filter_integers(values: List[Any]) -> List[int]:\n    return [v for v in values if isinstance(v, int) and not isinstance(v, bool)]\n```"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 138,
+      "completion_tokens": 48,
+      "total_tokens": 186,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  "seconds": 60.21
+}

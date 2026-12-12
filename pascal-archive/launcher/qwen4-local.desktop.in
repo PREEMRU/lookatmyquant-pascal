@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Qwen4 Local
+Exec=@HOME@/.local/bin/qwen-web
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;

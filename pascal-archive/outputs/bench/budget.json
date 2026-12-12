@@ -1,0 +1,908 @@
+{
+  "claude-sonnet-4-6": [
+    {
+      "id": 6,
+      "repeat": 1,
+      "tokens": 116,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 2,
+      "tokens": 116,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 3,
+      "tokens": 116,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 4,
+      "tokens": 116,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 5,
+      "tokens": 116,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 1,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 2,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 3,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 4,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 5,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 1,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 2,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 3,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 4,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 5,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 1,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 2,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 3,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 4,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 5,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 1,
+      "tokens": 91,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 2,
+      "tokens": 91,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 3,
+      "tokens": 91,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 4,
+      "tokens": 91,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 5,
+      "tokens": 91,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 1,
+      "tokens": 156,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 2,
+      "tokens": 156,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 3,
+      "tokens": 156,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 4,
+      "tokens": 156,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 5,
+      "tokens": 156,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 1,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 2,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 3,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 4,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 5,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 1,
+      "tokens": 98,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 2,
+      "tokens": 98,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 3,
+      "tokens": 98,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 4,
+      "tokens": 98,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 5,
+      "tokens": 192,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 1,
+      "tokens": 134,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 2,
+      "tokens": 134,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 3,
+      "tokens": 134,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 4,
+      "tokens": 159,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 5,
+      "tokens": 134,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 1,
+      "tokens": 59,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 2,
+      "tokens": 59,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 3,
+      "tokens": 59,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 4,
+      "tokens": 59,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 5,
+      "tokens": 59,
+      "result": "pass"
+    }
+  ],
+  "deepseek-chat": [
+    {
+      "id": 6,
+      "repeat": 1,
+      "tokens": 121,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 2,
+      "tokens": 121,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 3,
+      "tokens": 121,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 4,
+      "tokens": 121,
+      "result": "pass"
+    },
+    {
+      "id": 6,
+      "repeat": 5,
+      "tokens": 121,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 1,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 2,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 3,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 4,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 5,
+      "tokens": 113,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 1,
+      "tokens": 118,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 2,
+      "tokens": 118,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 3,
+      "tokens": 118,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 4,
+      "tokens": 118,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 5,
+      "tokens": 118,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 1,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 2,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 3,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 4,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 5,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 1,
+      "tokens": 96,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 2,
+      "tokens": 96,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 3,
+      "tokens": 96,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 4,
+      "tokens": 96,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 5,
+      "tokens": 140,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 1,
+      "tokens": 171,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 2,
+      "tokens": 171,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 3,
+      "tokens": 166,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 4,
+      "tokens": 171,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 5,
+      "tokens": 182,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 1,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 2,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 3,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 4,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 5,
+      "tokens": 130,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 1,
+      "tokens": 96,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 2,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 3,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 4,
+      "tokens": 107,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 5,
+      "tokens": 108,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 1,
+      "tokens": 47,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 2,
+      "tokens": 47,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 3,
+      "tokens": 47,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 4,
+      "tokens": 47,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 5,
+      "tokens": 47,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 1,
+      "tokens": 65,
+      "result": "AssertionError: Test 1"
+    },
+    {
+      "id": 163,
+      "repeat": 2,
+      "tokens": 56,
+      "result": "AssertionError: Test 1"
+    },
+    {
+      "id": 163,
+      "repeat": 3,
+      "tokens": 164,
+      "result": "AssertionError: Test 1"
+    },
+    {
+      "id": 163,
+      "repeat": 4,
+      "tokens": 56,
+      "result": "AssertionError: Test 1"
+    },
+    {
+      "id": 163,
+      "repeat": 5,
+      "tokens": 164,
+      "result": "AssertionError: Test 1"
+    }
+  ],
+  "gpt-5-mini": [
+    {
+      "id": 6,
+      "repeat": 1,
+      "tokens": 287,
+      "result": "SyntaxError: expected ':'"
+    },
+    {
+      "id": 6,
+      "repeat": 2,
+      "tokens": 329,
+      "result": "IndentationError: expected an indented block after 'if' statement on line 27"
+    },
+    {
+      "id": 6,
+      "repeat": 3,
+      "tokens": 295,
+      "result": "SyntaxError: unterminated string literal (detected at line 32)"
+    },
+    {
+      "id": 6,
+      "repeat": 4,
+      "tokens": 296,
+      "result": "SyntaxError: '(' was never closed"
+    },
+    {
+      "id": 6,
+      "repeat": 5,
+      "tokens": 299,
+      "result": "AssertionError"
+    },
+    {
+      "id": 22,
+      "repeat": 1,
+      "tokens": 168,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 2,
+      "tokens": 151,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 3,
+      "tokens": 163,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 4,
+      "tokens": 146,
+      "result": "pass"
+    },
+    {
+      "id": 22,
+      "repeat": 5,
+      "tokens": 173,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 1,
+      "tokens": 112,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 2,
+      "tokens": 112,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 3,
+      "tokens": 112,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 4,
+      "tokens": 112,
+      "result": "pass"
+    },
+    {
+      "id": 26,
+      "repeat": 5,
+      "tokens": 112,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 1,
+      "tokens": 97,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 2,
+      "tokens": 64,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 3,
+      "tokens": 163,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 4,
+      "tokens": 97,
+      "result": "pass"
+    },
+    {
+      "id": 28,
+      "repeat": 5,
+      "tokens": 73,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 1,
+      "tokens": 214,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 2,
+      "tokens": 218,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 3,
+      "tokens": 248,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 4,
+      "tokens": 202,
+      "result": "pass"
+    },
+    {
+      "id": 35,
+      "repeat": 5,
+      "tokens": 202,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 1,
+      "tokens": 203,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 2,
+      "tokens": 220,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 3,
+      "tokens": 189,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 4,
+      "tokens": 134,
+      "result": "pass"
+    },
+    {
+      "id": 57,
+      "repeat": 5,
+      "tokens": 155,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 1,
+      "tokens": 197,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 2,
+      "tokens": 166,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 3,
+      "tokens": 186,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 4,
+      "tokens": 177,
+      "result": "pass"
+    },
+    {
+      "id": 62,
+      "repeat": 5,
+      "tokens": 189,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 1,
+      "tokens": 238,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 2,
+      "tokens": 172,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 3,
+      "tokens": 273,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 4,
+      "tokens": 190,
+      "result": "pass"
+    },
+    {
+      "id": 70,
+      "repeat": 5,
+      "tokens": 280,
+      "result": "SyntaxError: '[' was never closed"
+    },
+    {
+      "id": 139,
+      "repeat": 1,
+      "tokens": 173,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 2,
+      "tokens": 175,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 3,
+      "tokens": 191,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 4,
+      "tokens": 199,
+      "result": "pass"
+    },
+    {
+      "id": 139,
+      "repeat": 5,
+      "tokens": 188,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 1,
+      "tokens": 238,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 2,
+      "tokens": 238,
+      "result": "pass"
+    },
+    {
+      "id": 163,
+      "repeat": 3,
+      "tokens": 327,
+      "result": "SyntaxError: expected ':'"
+    },
+    {
+      "id": 163,
+      "repeat": 4,
+      "tokens": 276,
+      "result": "SyntaxError: invalid syntax"
+    },
+    {
+      "id": 163,
+      "repeat": 5,
+      "tokens": 233,
+      "result": "pass"
+    }
+  ]
+}
