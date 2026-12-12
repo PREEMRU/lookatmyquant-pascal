@@ -1379,6 +1379,9 @@ def make_handler(engine, model_id: str, *, api_key: str | None = None, loopback:
     if not loopback and not api_key:
         raise ValueError("network listening requires an API key")
     page = UI_PAGE.read_bytes() if ui else b""
+    if ui and hasattr(engine, "max_chat_context"):
+        workspace = UI_PAGE.with_name("workspace.html").read_bytes()
+        page = page.replace(b"</body>", workspace + b"</body>")
     max_concurrent = max(1, int(getattr(engine, "max_concurrent", 1)))
     generation = threading.BoundedSemaphore(max_concurrent)
     expected_auth = f"Bearer {api_key}".encode() if api_key else None
@@ -1504,7 +1507,9 @@ def make_handler(engine, model_id: str, *, api_key: str | None = None, loopback:
                 self._json(200, {"status": "ok"})
             elif path in ("/v1/models", "/models"):
                 self._json(200, {"object": "list", "data": [{"id": model_id, "object": "model", "created": int(time.time()),
-                                                             "owned_by": "lamq", "context_length": engine.args.context}]})
+                                                             "owned_by": "lamq", "context_length": engine.args.context,
+                                                             **({"max_chat_context": engine.max_chat_context}
+                                                                if hasattr(engine, "max_chat_context") else {})}]})
             else:
                 self._error(404, f"not found: {self.path}")
 

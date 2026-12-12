@@ -49,6 +49,7 @@ if [[ ${LAMQ_WEB_NO_BROWSER:-0} != 1 ]] && command -v xdg-open >/dev/null && com
 fi
 
 export LAMQ_QWEN4_PASCAL_HEAD=1
+export LAMQ_QWEN4_WEB_MAX_CONTEXT=8192
 exec "$runtime" serve "$model" --ui --device cuda --host 127.0.0.1 --port "$port" \
     --router-mode stock --global-kv bf16 --prefill-chunk 16 --max-batch 1 \
     --context 2048 --max-tokens 512 --reasoning-effort off --temp 0 --no-warmup

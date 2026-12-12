@@ -1,0 +1,343 @@
+<style>
+:root {
+  color-scheme: dark;
+  --paper:#202020; --field:#2b2b2b; --wash:#333; --code:#181818;
+  --ink:#f2f2f2; --muted:#b3b3b3; --line:#393939; --edge:#494949;
+  --action:#f1f1f1; --action-hover:#ddd; --on-action:#191919;
+  --idle:#474747; --idle-ink:#ccc; --focus:#91b9f1; --shade:none;
+  --gutter:clamp(12px,1.5vw,25px); --mono:"Ubuntu Mono", "DejaVu Sans Mono", monospace;
+  --warn:#ffc1ab; --warn-wash:#38251f; --warn-edge:#996a51;
+}
+body { --left:clamp(190px,17vw,270px); --right:38vw; padding-left:var(--left); padding-right:var(--right) }
+body.fold-left { --left:0px }
+body.fold-right { --right:0px }
+.fold-left #rail,.fold-right #desk { display:none }
+#rail,#desk { position:fixed; inset-block:0; display:flex; flex-direction:column; background:#181818; font-size:13px; z-index:3 }
+#rail { left:0; width:var(--left); padding:0 10px 12px; border-right:1px solid var(--line); overflow:auto }
+#desk { right:0; width:var(--right); border-left:1px solid var(--line); background:#191919 }
+.bar { display:flex; align-items:center; gap:5px; min-height:49px; padding:0 7px; flex-wrap:wrap }
+.bar strong { margin-right:auto; font-size:14px }
+#rail h2 { font-size:12px; font-weight:500; color:var(--muted); margin:24px 9px 6px }
+#rail button,#desk button,.topbar button,#empty button { font-size:13px; border:0; background:transparent; color:var(--ink); padding:7px 9px; text-align:left }
+#rail button:hover,#desk button:hover,.topbar button:hover,#empty button:hover,#rail .chosen { background:var(--wash) }
+#rail button:disabled,#desk button:disabled { opacity:.5 }
+#rail .entry { display:block; width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#rail .hint { margin:5px 9px; color:var(--muted); font-size:12px }
+#rail > .action-row { display:flex; align-items:center; gap:9px }
+#rail .icon,.topbar .icon { width:17px; height:17px }
+#rail #newThread { background:#292929; margin:7px 0 }
+#rail footer { margin-top:auto; padding:22px 8px 0; color:var(--muted); font-size:12px }
+#rail footer strong { display:block; color:var(--ink); font-size:13px; font-weight:500 }
+#desk .bar { border-bottom:1px solid var(--line) }
+#filename { min-width:60px; flex:1; padding:6px; background:transparent; border:1px solid transparent; border-radius:5px; font:13px var(--mono) }
+#filename:hover { border-color:var(--edge) }
+#desk .work { display:flex; min-height:0; flex:1; margin-top:14px }
+#source,#lines,#paint { font:14px/23px var(--mono); tab-size:4; margin:0; border:0; padding:0 12px; white-space:pre }
+#source { min-width:0; flex:1; background:transparent; resize:none; outline-offset:-2px; color:#e1e4e9 }
+#source:focus { outline:none }
+#desk:focus-within .bar { border-color:#616161 }
+#lines { text-align:right; color:#9b9b9b; overflow:hidden; user-select:none; min-width:42px; border-right:1px solid #303030 }
+#desk footer { display:flex; align-items:center; gap:6px; justify-content:space-between; padding:7px 10px; border-top:1px solid var(--line); color:var(--muted); font-size:12px }
+#desk #insert { background:#323232 }
+.topbar { padding:0 10px; min-height:49px; gap:3px; border-bottom:1px solid var(--line) }
+.topbar::after { display:none }
+.topbar h1 { font-size:14px; font-weight:550; margin-right:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
+#form { background:none }
+.composer { border-radius:20px; padding:13px 13px 9px }
+.composer:has(textarea:focus-visible) { outline:none; border-color:#737373 }
+#keyboardHint { display:none }
+#input { font-size:15px; min-height:53px }
+#status { max-width:110px }
+#empty { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:90%; gap:9px }
+#empty h2 { font-size:clamp(22px,2vw,30px); letter-spacing:-.03em; font-weight:550; margin:0 0 10px }
+#empty button { color:var(--muted); display:flex; align-items:center; gap:10px; font-size:14px }
+#empty .icon { width:18px; height:18px; color:#9ebde5 }
+.code-head { flex-wrap:wrap }
+.code-head span { margin-right:auto; overflow-wrap:anywhere }
+.code-block pre { tab-size:4 }
+#msgs .user { max-height:15rem; overflow:auto }
+@media(max-width:1100px){
+  body:not(.fold-left) { --left:235px; padding-left:0 }
+  #rail { box-shadow:10px 0 32px #0005 }
+  body:not(.fold-right) { --right:46vw }
+}
+@media(max-width:800px){
+  body:not(.fold-right) { --right:100vw; padding-right:0 }
+  #desk { z-index:4 }
+}
+@media(max-width:480px){ #status { display:none } .topbar h1 { font-size:12px } }
+
+  .editor-stack { position:relative; flex:1; min-width:0 }
+  #paint,#source { position:absolute; inset:0; width:100%; height:100%; font-variant-ligatures:none }
+  #paint { pointer-events:none; overflow:hidden; color:#e1e4e9 }
+  #source { color:transparent; caret-color:white }
+  #source::selection { background:#467cb979; color:transparent }
+  #source::placeholder { color:#a0a0a0 }
+  .tok1 { color:#91ac89 } .tok2 { color:#eab690 } .tok3 { color:#c7a6fa }
+  .tok4 { color:#98d9cc } .tok5 { color:#95c7fc }
+  @media(forced-colors:active){ #paint { display:none } #source { color:CanvasText } }
+</style>
+<aside id="rail" aria-label="Файлы и чаты">
+  <div class="bar"><strong>Qwen4 Local</strong><button id="hideRail" aria-label="Скрыть панель"></button></div>
+  <button id="newThread" class="action-row">Новый чат</button>
+  <button id="openFiles" class="action-row">Открыть файлы</button>
+  <input id="files" type="file" multiple hidden>
+  <button id="newFile" class="action-row">Создать файл</button>
+  <h2>Файлы</h2><div id="fileList"></div>
+  <h2>Чаты вкладки</h2><div id="threadList"></div>
+  <footer><strong id="modelName"></strong><span id="sizeLabel"></span></footer>
+</aside>
+<aside id="desk" aria-label="Редактор">
+  <div class="bar"><input id="filename" aria-label="Имя файла" spellcheck="false">
+    <button id="download" title="Скачать копию (Ctrl+S)">Скачать</button>
+    <button id="hideDesk" aria-label="Закрыть панель редактора"></button>
+  </div>
+  <div class="work"><pre id="lines" aria-hidden="true">1</pre><div class="editor-stack"><pre id="paint" aria-hidden="true"></pre><textarea id="source" wrap="off" spellcheck="false" aria-label="Исходный код" placeholder="Вставь код или открой файл…"></textarea></div></div>
+  <footer><span id="position"></span><button id="insert">Вставить в чат</button></footer>
+</aside>
+<script>
+(() => {
+  const paths = {
+    panel:"M3 4h18v16H3z M9 4v16", close:"M6 6l12 12M6 18L18 6",
+    folder:"M3 6h7l2 2h9v12H3z", file:"M5 3h10l4 4v14H5z M12 10v7m-3-3.5h6",
+    write:"M14 5H4v15h15V10M9 15l1-4L19 2l3 3-9 9z",
+    code:"M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
+    search:"M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0m-2 5 6 6",
+    test:"M4 12l5 5L20 6"
+  };
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.setAttribute("viewBox","0 0 24 24");
+    svg.setAttribute("class","icon");
+    svg.setAttribute("aria-hidden","true");
+    const path = document.createElementNS(svg.namespaceURI,"path");
+    path.setAttribute("d",paths[name]);
+    svg.append(path);
+    return svg;
+  }
+  document.title = "Qwen4 Local";
+  document.documentElement.lang = "ru";
+  const body = document.body, src = $("source"), name = $("filename");
+  const tool = (id, label, action) => {
+    const b = button(label, action);
+    b.id = id;
+    return b;
+  };
+  const toggle = tool("showRail","",()=>body.classList.toggle("fold-left"));
+  toggle.append(icon("panel"));
+  toggle.setAttribute("aria-label","Файлы и чаты");
+  document.querySelector(".topbar").prepend(toggle);
+  $("clear").hidden = true;
+  $("undo").textContent = "Вернуть чат";
+  const edit = tool("showDesk","Код",()=>body.classList.toggle("fold-right"));
+  edit.prepend(icon("code"));
+  document.querySelector(".header-tools").append(edit);
+  for (const [id,symbol] of Object.entries({hideRail:"panel",hideDesk:"close",newThread:"write",openFiles:"folder",newFile:"file"}))
+    $(id).prepend(icon(symbol));
+  const compact = () => { if (innerWidth <= 1100) body.classList.add("fold-left"); };
+  compact();
+  if (innerWidth <= 800) body.classList.add("fold-right");
+  $("hideRail").onclick = () => body.classList.add("fold-left");
+  $("hideDesk").onclick = () => body.classList.add("fold-right");
+  input.placeholder = "Опиши задачу или вставь код…";
+  settings.querySelector("summary").firstChild.textContent = "Настройки ";
+  for (const [id,label] of [["effort","Рассуждение"],["maxTokens","Лимит ответа"],["contextWindow","Контекст"]])
+    $(id).parentNode.firstChild.textContent = label;
+  $("readReply").textContent="К ответу";
+  const record=recordReply;
+  recordReply=turn=>{
+    const view=record(turn);
+    view.stats.querySelector("summary").textContent="Статистика";
+    return view;
+  };
+  budget.placeholder = "512";
+  effort.options[0].text = "По умолчанию";
+  effort.options[1].text = "Выкл.";
+  $("empty").append(element("h2","","Что напишем?"));
+  for (const [symbol,label,prompt] of [
+    ["search","Найти ошибку","Найди причину ошибки, покажи минимальное исправление и объясни его.\n"],
+    ["test","Написать тесты","Напиши тесты для этого кода. Проверь граничные случаи.\n"],
+    ["code","Разобрать код","Объясни, как работает код и что можно упростить.\n"]
+  ]) {
+    const b = button(label,()=>{input.value = prompt + input.value; input.dispatchEvent(new Event("input")); input.focus()});
+    b.prepend(icon(symbol));
+    $("empty").append(b);
+  }
+  const docs = [];
+  let current;
+  function showPosition() {
+    const before = src.value.slice(0,src.selectionStart);
+    $("position").textContent = "Стр. " + before.split("\n").length + " · Стлб. " + (before.length-before.lastIndexOf("\n"));
+    $("insert").textContent = src.selectionEnd > src.selectionStart ? "Вставить выделение" : "Вставить в чат";
+    $("insert").disabled = !src.value || !!active || connection !== "ready";
+    $("download").disabled = !src.value;
+  }
+  function fileList() {
+    $("fileList").replaceChildren();
+    for (const doc of docs) {
+      const row = button((doc.dirty ? "• " : "") + (doc.name || "Без имени"),()=>select(doc));
+      row.className = "entry" + (doc===current ? " chosen" : "");
+      row.title = doc.name;
+      $("fileList").append(row);
+    }
+  }
+  // Lightweight highlighting only. Source bytes never pass through an HTML parser.
+  function highlight(node,text) {
+    if (text.length>64000) { node.textContent=text; return; }
+    const tokens = /(#[^\n]*|\/\/[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(def|return|if|else|elif|for|while|with|try|except|catch|finally|import|from|as|in|of|function|const|let|var|new|class|async|await|throw|export|pub|fn|func|struct|void|int|bool|str|and|or|not|break|continue|pass|true|false|True|False|None|null)\b|\b(\d+(?:\.\d+)?)\b|\b([\w$]+)(?=\()/g;
+    const frag = document.createDocumentFragment();
+    let offset=0;
+    for (const m of text.matchAll(tokens)) {
+      frag.append(text.slice(offset,m.index),element("span","tok"+m.findIndex((v,i)=>i>0 && v!==undefined),m[0]));
+      offset=m.index+m[0].length;
+    }
+    frag.append(text.slice(offset));
+    node.replaceChildren(frag);
+  }
+  function syncScroll() {
+    $("lines").scrollTop = src.scrollTop;
+    $("paint").scrollTop = src.scrollTop;
+    $("paint").scrollLeft = src.scrollLeft;
+  }
+  function numberLines() {
+    $("lines").textContent = src.value.split("\n").map((_,i)=>i+1).join("\n");
+    highlight($("paint"),src.value+"\n");
+    syncScroll();
+    showPosition();
+  }
+  function select(doc, reveal=true) {
+    current = doc;
+    src.value = doc.text;
+    name.value = doc.name;
+    numberLines();
+    fileList();
+    if (reveal) {
+      compact();
+      body.classList.remove("fold-right");
+      src.focus();
+    }
+  }
+  function create(filename, text="", dirty=false, reveal=true) {
+    const doc = {name:filename,text,dirty};
+    docs.push(doc);
+    select(doc,reveal);
+  }
+  create("main.py","",false,false);
+  $("newFile").onclick = () => { create("file"+(docs.length+1)+".txt"); name.select(); };
+  $("openFiles").onclick = () => $("files").click();
+  $("files").onchange = async e => {
+    const files = Array.from(e.target.files);
+    e.target.value = "";
+    for (const file of files) {
+      try {
+        if (file.size > 524288) throw Error("Файл больше 512 КиБ");
+        const text = new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+        if (text.includes("\0")) throw Error("Ожидается текстовый файл");
+        create(file.name,text);
+      } catch(err) { alert(file.name + " — " + err.message); }
+    }
+  };
+  name.oninput = () => { current.name = name.value; fileList(); };
+  src.oninput = () => {
+    current.text = src.value;
+    if (!current.dirty) { current.dirty=true; fileList(); }
+    numberLines();
+  };
+  src.onscroll = syncScroll;
+  src.onselect = src.onclick = src.onkeyup = showPosition;
+  src.onkeydown = e => {
+    if (e.key==="Tab" && !e.shiftKey) {
+      e.preventDefault();
+      src.setRangeText("    ",src.selectionStart,src.selectionEnd,"end");
+      src.oninput();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key==="s") { e.preventDefault(); $("download").click(); }
+  };
+  window.addEventListener("beforeunload", e => {
+    if (docs.some(d=>d.dirty)) warnBeforeUnload(e);
+  });
+  $("download").onclick = () => {
+    const a = element("a");
+    a.href = URL.createObjectURL(new Blob([src.value],{type:"text/plain;charset=utf-8"}));
+    a.download = name.value.trim() || "code.txt";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    current.dirty=false;
+    fileList();
+  };
+  $("insert").onclick = () => {
+    const snippet = src.value.slice(src.selectionStart,src.selectionEnd) || src.value;
+    const fence = String.fromCharCode(96).repeat(Math.max(3,...(snippet.match(/\x60+/g)||[]).map(s=>s.length+1)));
+    input.value += (input.value ? "\n" : "") + name.value + "\n" + fence + "\n" + snippet + "\n" + fence + "\n";
+    input.dispatchEvent(new Event("input"));
+    if (innerWidth<=800) body.classList.add("fold-right");
+    input.focus();
+  };
+  const makeBlock = replyCodeBlock;
+  replyCodeBlock = (language,text) => {
+    const block = makeBlock(language,text);
+    highlight(block.querySelector("code"),text);
+    const ext = new Map([["python","py"],["javascript","js"],["typescript","ts"],["bash","sh"],["rust","rs"],["cpp","cpp"]]);
+    const lang = (language||"").toLowerCase();
+    const suffix = ext.get(lang) || (/^[a-z0-9]{1,8}$/.test(lang) ? lang : "txt");
+    const open = button("В редактор",()=>create("reply-"+docs.length+"."+suffix,text,true));
+    block.querySelector("figcaption").insertBefore(open,block.querySelector(".code-copy"));
+    return block;
+  };
+
+  let archive = readJSON("qwen-threads-v1") || [];
+  function archiveCurrent() {
+    if (!identity || !turns.length) return;
+    archive = [{identity,turns},...archive.filter(t=>t.turns!==turns)].slice(0,20);
+    if (!save("qwen-threads-v1",JSON.stringify(archive))) announce("История доступна до перезагрузки.");
+  }
+  function drawHistory() {
+    const list = $("threadList");
+    list.replaceChildren();
+    const title = turns[0]?.prompt.split("\n")[0] || "Новый чат";
+    document.querySelector("h1").textContent = connection==="ready" ? title : "Qwen4";
+    $("newThread").disabled = !!active || connection!=="ready";
+    showPosition();
+    if (connection!=="ready") return;
+    $("modelName").textContent = identity.model;
+    $("sizeLabel").textContent = "Контекст · " + modelContext;
+    $("contextInfo").textContent = "История, запрос и ответ делят одно окно.";
+    const selected = element("div","hint",title.slice(0,38));
+    list.append(selected);
+    for (const item of archive.filter(t=>sameIdentity(t.identity,identity))) {
+      const row = button(item.turns[0].prompt.split("\n")[0],()=>{
+        if (active || (input.value && !confirm("Открыть чат и заменить черновик?"))) return;
+        archive = archive.filter(t=>t!==item);
+        archiveCurrent();
+        save("qwen-threads-v1",JSON.stringify(archive));
+        turns = item.turns;
+        undo = null;
+        setIssue(null);
+        setDraft("");
+        drawTurns();
+        saveChat();
+        saveDraft();
+        log.scrollTop=log.scrollHeight;
+        compact();
+      });
+      row.className="entry";
+      row.disabled=!!active;
+      list.append(row);
+    }
+  }
+  $("newThread").onclick=()=>{ $("clear").click(); compact(); input.focus(); };
+  const start = startNewChat;
+  startNewChat = (keep=false) => { archiveCurrent(); start(keep); drawHistory(); };
+  const controls = updateControls;
+  updateControls = () => { controls(); drawHistory(); };
+  $("contextWindow").addEventListener("change",()=>queueMicrotask(drawHistory));
+  $("undo").addEventListener("click",()=>{
+    if (archive[0]?.turns===turns) {
+      archive.shift();
+      save("qwen-threads-v1",JSON.stringify(archive));
+      drawHistory();
+    }
+  });
+  drawHistory();
+})();
+</script>

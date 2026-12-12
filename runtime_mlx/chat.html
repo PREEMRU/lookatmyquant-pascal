@@ -154,7 +154,7 @@
   .gate-controls { display: flex; flex-wrap: wrap; gap: 9px; align-items: flex-end; margin-top: 12px; }
   .gate-controls:not(:has(> :not([hidden]))) { display: none; }
   #keyLabel { display: grid; flex: 1 1 145px; gap: 4px; min-width: 0; }
-  #key, #effort, #maxTokens {
+  #key, #effort, #contextWindow, #maxTokens {
     width: 100%;
     min-width: 0;
     min-height: var(--tap);
@@ -164,7 +164,7 @@
     background: var(--field);
   }
   #keyLabel, .setting-label { color: var(--muted); font-size: 13px; font-weight: 550; }
-  #key, #effort, #maxTokens { color: var(--ink); font-weight: 400; }
+  #key, #effort, #contextWindow, #maxTokens { color: var(--ink); font-weight: 400; }
   #reconnect {
     min-height: var(--tap);
     padding: 0 12px;
@@ -446,6 +446,10 @@
             </label>
             <p id="budgetError" hidden></p>
           </div>
+          <label id="windowLabel" class="setting-label" hidden>
+            Context window
+            <select id="contextWindow" aria-describedby="contextInfo"></select>
+          </label>
           <p id="contextInfo"></p>
         </div>
       </details>
@@ -754,6 +758,7 @@ function validBudget() {
 
 function updateControls() {
   const busy = active !== null;
+  $("contextWindow").disabled = busy || connection !== "ready";
   send.hidden = busy;
   stop.hidden = !busy;
   send.disabled = busy || connection !== "ready" || !input.value.trim();
@@ -836,8 +841,29 @@ function acceptModel(model, authKey) {
   }
   reconnectForModel = false;
   setConnection("ready", model.id);
-  const context = modelContext === null ? "" : " · " + modelContext.toLocaleString() + " context tokens";
-  $("contextInfo").textContent = model.id + context;
+  const picker = $("contextWindow");
+  picker.replaceChildren();
+  picker.onchange = null;
+  $("windowLabel").hidden = true;
+  if (Number.isSafeInteger(model.max_chat_context) && modelContext && model.max_chat_context >= modelContext) {
+    const storageKey = "lamq-window-" + model.id;
+    const sizes = new Set([512, 1024, 2048, 4096, 6144, modelContext, model.max_chat_context]);
+    for (const n of [...sizes].sort((a, b) => a - b)) {
+      if (n <= model.max_chat_context) picker.add(new Option(n.toLocaleString(), String(n)));
+    }
+    let saved;
+    try { saved = Number(localStorage.getItem(storageKey)); } catch {}
+    picker.value = String(sizes.has(saved) && saved <= model.max_chat_context ? saved : modelContext);
+    modelContext = Number(picker.value);
+    picker.onchange = () => {
+      modelContext = Number(picker.value);
+      try { localStorage.setItem(storageKey, picker.value); } catch {}
+    };
+    $("windowLabel").hidden = false;
+    $("contextInfo").textContent = model.id + " · Context includes history, prompt and reply.";
+  } else {
+    $("contextInfo").textContent = model.id + (modelContext ? " · " + modelContext.toLocaleString() + " context tokens" : "");
+  }
   if (!priorIdentity) restoreChat();
   saveChat();
   saveDraft();
@@ -1066,7 +1092,7 @@ async function rejectRequest(reply, response) {
     const counts = /prompt (\d+) tokens, context (\d+)/.exec(detail.message);
     const breakdown = counts ? " The request uses " + Number(counts[1]).toLocaleString() +
       " tokens and the model has room for " + Number(counts[2]).toLocaleString() + "." : "";
-    nextIssue = { context: true, message: "This chat exceeds the context limit. Shorten your message." + breakdown };
+    nextIssue = { context: true, message: "This chat exceeds the context limit. Increase the window if available or shorten your message." + breakdown };
   } else if (response.status === 413) {
     nextIssue = { message: "This message is too large. Shorten it and send again." };
   } else if (response.status === 429 || (response.status === 503 && detail?.type === "server_overloaded")) {
@@ -1201,6 +1227,7 @@ form.addEventListener("submit", (event) => {
   const request = { model: identity.model, messages: [...conversationHistory(), { role: "user", content: text }],
     stream: true, stream_options: { include_usage: true } };
   if (effort.value) request.reasoning_effort = effort.value;
+  if (!$("windowLabel").hidden) request.context_length = modelContext;
   if (budget.value) request.max_tokens = budget.valueAsNumber;
 
   const sendWasFocused = document.activeElement === send;

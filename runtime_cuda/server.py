@@ -7,7 +7,7 @@ from .cli import qwen4_load_kwargs
 from . import eos_ids, load_drafter, open_model, stream_tokens
 from runtime_mlx.server import (
     ClientGone, EFFORTS, OutputParser, Qwen4OutputParser, RequestError, SPECIAL,
-    _qwen4_effort, apply_repetition_guard, normalize_messages, request_tools,
+    _number, _qwen4_effort, apply_repetition_guard, normalize_messages, request_tools,
 )
 
 
@@ -38,6 +38,10 @@ class Engine:
             self.is_qwen4 = getattr(self.model, "engine", None) == "qwen4"
             if not self.is_qwen4 and getattr(args, "prefill_chunk", -1) not in (-1, None):
                 raise ValueError("--prefill-chunk on CUDA requires a Qwen4 model")
+            if self.is_qwen4 and "LAMQ_QWEN4_WEB_MAX_CONTEXT" in os.environ:
+                self.max_chat_context = int(os.environ["LAMQ_QWEN4_WEB_MAX_CONTEXT"])
+                if not args.context <= self.max_chat_context <= self.model.context_limit:
+                    raise ValueError("Invalid LAMQ_QWEN4_WEB_MAX_CONTEXT")
             self.ids = {}
             if self.is_qwen4:
                 self.eos = set(eos_ids(self.model, self.tokenizer))
@@ -132,9 +136,12 @@ class Engine:
     def prepare(self, req):
         rendered, tool_names, hard_no_thinking, effort = self._render(req, generation=True)
         ids = self.tokenize(rendered)
-        remaining = self.args.context - len(ids)
+        context = self.args.context
+        if hasattr(self, "max_chat_context"):
+            context = _number(req, "context_length", context, low=2, high=self.max_chat_context, integer=True)
+        remaining = context - len(ids)
         if not ids or remaining < 1:
-            raise RequestError(400, "The request exceeds the available context size", "exceed_context_size_error")
+            raise RequestError(400, f"The request exceeds the available context size (prompt {len(ids)} tokens, context {context})", "exceed_context_size_error")
         limit = req.get("max_completion_tokens", req.get("max_tokens"))
         if limit is None:
             limit = self.args.max_tokens
